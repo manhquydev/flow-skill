@@ -944,6 +944,10 @@ fi
 exit 1
 EOS
 chmod +x "$rerun_bin/npm"
+cat > "$rerun_bin/npm.cmd" <<'EOS'
+@echo off
+bash "%~dp0npm" %*
+EOS
 rerun_prepub_rc=0
 (
   cd "$offline_repo" && \
