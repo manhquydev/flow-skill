@@ -2189,20 +2189,39 @@ _verify_receipt_emit() { # $1 card, $2 cmd, $3 sha256, $4 exit_code -> append JS
 }
 
 _verify_run_with_timeout() { # seconds, output file, command; isolated process group and raw merged bytes
-  local timeout="$1" output="$2" command="$3" py=""
+  local timeout="$1" output="$2" command="$3" py="" sh_bin="" native_output="$2"
   command -v python3 >/dev/null 2>&1 && py=python3
   if [ -z "$py" ] && command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then py=python; fi
   if [ -z "$py" ] && command -v py >/dev/null 2>&1 && py -3 -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then py='py -3'; fi
   [ -n "$py" ] || { echo "FAIL: verify-command requires Python 3 for safe timeout cleanup" >&2; return 1; }
+  sh_bin="$(command -v sh 2>/dev/null || true)"
+  case "$(uname -s 2>/dev/null || true)" in
+    MINGW*|MSYS*|CYGWIN*)
+      if [ -n "$sh_bin" ] && command -v cygpath >/dev/null 2>&1; then
+        native_sh="$(cygpath -w "$sh_bin" 2>/dev/null || true)"
+        [ -n "$native_sh" ] && sh_bin="$native_sh"
+      fi
+      if command -v cygpath >/dev/null 2>&1; then
+        native_output="$(cygpath -w "$output" 2>/dev/null || true)"
+        [ -n "$native_output" ] || native_output="$output"
+      fi
+      ;;
+  esac
   $py -c 'import os,sys,signal,subprocess
-seconds=int(sys.argv[1]); out=sys.argv[2]; cmd=sys.argv[3]
+import shutil
+seconds=int(sys.argv[1]); out=sys.argv[2]; cmd=sys.argv[3]; sh_bin=sys.argv[4]
+if not sh_bin: sh_bin=shutil.which("sh") or ""
+if not sh_bin:
+    sys.stderr.write("FAIL: verify-command requires a runnable sh executable; sh was not found on PATH\n"); raise SystemExit(1)
 with open(out,"wb") as f:
     kw={"stdout":f,"stderr":subprocess.STDOUT}
     if os.name == "nt": kw["creationflags"]=subprocess.CREATE_NEW_PROCESS_GROUP
     else: kw["start_new_session"]=True
-    if os.name != "nt" and not __import__("shutil").which("sh"):
-        sys.stderr.write("FAIL: verify-command requires sh on PATH\n"); raise SystemExit(1)
-    p=subprocess.Popen(["sh","-c",cmd],**kw)
+    try: p=subprocess.Popen([sh_bin,"-c",cmd],**kw)
+    except FileNotFoundError:
+        sys.stderr.write("FAIL: verify-command could not start sh executable: %s\n" % sh_bin); raise SystemExit(1)
+    except OSError as exc:
+        sys.stderr.write("FAIL: verify-command could not start sh executable %s: %s\n" % (sh_bin,exc)); raise SystemExit(1)
     try: raise SystemExit(p.wait(timeout=seconds))
     except subprocess.TimeoutExpired:
         if os.name == "nt":
@@ -2215,7 +2234,7 @@ with open(out,"wb") as f:
             except subprocess.TimeoutExpired:
                 try: os.killpg(p.pid,signal.SIGKILL)
                 except ProcessLookupError: pass
-        p.wait(); raise SystemExit(124)' "$timeout" "$output" "$command"
+        p.wait(); raise SystemExit(124)' "$timeout" "$native_output" "$command" "$sh_bin"
 }
 
 _verify_command_gate() { # $1 card id, $2 card file -> 0 pass / 1 fail
