@@ -18,3 +18,5 @@ f06_sound	05-contract	flow/05-contract.md	PASS
 f06_injected	05-contract	flow/05-contract.md	FLAG
 f07_acyclic	05-contract	flow/05-contract.md	PASS
 f07_missing_ledger	05-contract	flow/05-contract.md	FLAG
+f_vcmd_sound	card	cards/C-001.md	PASS
+f_vcmd_fail	card	cards/C-001.md	FLAG

@@ -29,6 +29,7 @@ mkcard() { # $1 verify-command line ('' = none)
     [ -n "$1" ] && printf 'verify-command: %s\n' "$1"
     printf '## Scope\none thing\n## Allowed files\nout.txt\n## Verify\n- [x] echo hello\n## Done-evidence\nurl\n## Evidence\n$ curl https://x/healthz -> {"ok":true}\n'
   } > "$SB/cards/C-001.md"
+  if [ -n "$1" ]; then mkdir -p "$SB/.flow"; printf 'C-001\t%s\n' "$1" >> "$SB/.flow/verify-allowlist"; fi
 }
 
 echo "A) verify-command pass: card done OK + JSONL receipt with 64-hex sha256"
@@ -128,7 +129,7 @@ echo "F) inline secrets in verify-command are masked in verify-receipt event"
 mkcard 'printf "Authorization: Bearer secret_bearer_token_12345\n"'
 bash "$RUN" card done C-001 >/dev/null 2>&1
 ev="$(grep 'verify-receipt' "$SB/.flow/events.jsonl" 2>/dev/null | tail -1)"
-has "$ev" '***redacted***' "secret command masked"
+has "$ev" '[REDACTED' "secret command masked"
 no "$ev" 'secret_bearer_token_12345' "raw secret not in JSONL event"
 rm -rf "$SB"
 
@@ -182,6 +183,98 @@ print(len(con.execute("SELECT line_no FROM verify_receipt").fetchall()))
   rm -rf "$SB"
 fi
 
+
+echo "J) unapproved and tampered verify-command fail closed"
+mkcard ''
+python3 - "$SB/cards/C-001.md" <<'PY'
+import sys
+p=sys.argv[1]
+s=open(p).read().replace('status: todo\n','status: todo\nverify-command: printf \'ran\\n\' > marker.txt\n',1)
+open(p,'w').write(s)
+PY
+out="$(bash "$RUN" card done C-001 2>&1)"; rc=$?
+ck 1 "$rc" "unapproved done rejected"
+has "$out" "allowlist" "unapproved diagnostic names allowlist"
+[ ! -e "$SB/marker.txt" ] && ck 0 0 "unapproved command not run" || ck 0 1 "unapproved command not run"
+out="$(bash "$RUN" check C-001 2>&1)"; rc=$?
+ck 1 "$rc" "unapproved check rejected"
+has "$out" "allowlist" "unapproved check names allowlist"
+st="$(sed -n 's/^status: *//p' "$SB/cards/C-001.md" | tr -d '[:space:]')"; ck todo "$st" "unapproved card stays todo"
+mkdir -p "$SB/.flow"; printf 'C-001\t%s\n' "printf 'ran\\n' > marker.txt" > "$SB/.flow/verify-allowlist"
+python3 - "$SB/cards/C-001.md" <<'PY'
+import sys
+p=sys.argv[1]; s=open(p).read().replace("printf 'ran\\n' > marker.txt", "printf 'tampered\\n' > tamper.txt"); open(p,'w').write(s)
+PY
+out="$(bash "$RUN" card done C-001 2>&1)"; rc=$?
+ck 1 "$rc" "tampered command rejected"
+[ ! -e "$SB/tamper.txt" ] && ck 0 0 "tampered command not run" || ck 0 1 "tampered command not run"
+st="$(sed -n 's/^status: *//p' "$SB/cards/C-001.md" | tr -d '[:space:]')"; ck todo "$st" "tampered card stays todo"
+rm -rf "$SB"
+
+echo "K) timeout kills command process tree"
+mkcard "sh -c 'sleep 2; printf leaked > leaked.txt' & echo \$! > gpid.txt; wait"
+out="$(FLOW_VERIFY_TIMEOUT=1 bash "$RUN" card done C-001 2>&1)"; rc=$?
+ck 1 "$rc" "timed-out command fails"
+has "$out" "exited 124" "timeout diagnostic uses 124"
+ev="$(grep 'verify-receipt' "$SB/.flow/events.jsonl" | tail -1)"; has "$ev" '"exit_code":124' "timeout receipt records 124"
+sleep 0.2
+gpid="$(cat "$SB/gpid.txt")"; if ! kill -0 "$gpid" 2>/dev/null; then ck 0 0 "grandchild process dead"; else ck 0 1 "grandchild process dead"; kill "$gpid" 2>/dev/null || true; fi
+sleep 2.2
+[ ! -e "$SB/leaked.txt" ] && ck 0 0 "timed-out child cannot write later" || ck 0 1 "timed-out child cannot write later"
+rm -rf "$SB"
+
+echo "L) secrets redacted in command, diagnostics, raw digest preserved"
+mkcard "DB_PASS=\"alpha beta\" sh -c 'printf \"Bearer tok12345678\\n\"'"
+bash "$RUN" card done C-001 >/dev/null 2>&1
+ev="$(grep 'verify-receipt' "$SB/.flow/events.jsonl" | tail -1)"; has "$ev" '[REDACTED' "inline env command redacted"; no "$ev" 'alpha beta' "env secret absent"; no "$ev" 'tok12345678' "bearer secret absent"
+rm -rf "$SB"
+raw="Authorization: Bearer leak-token-987654321
+DB_PASS=\"super secret value\"
+"
+mkcard "printf 'Authorization: Bearer leak-token-987654321\\nDB_PASS=\"super secret value\"\\n'; exit 3"
+out="$(bash "$RUN" card done C-001 2>&1)"; rc=$?; ck 1 "$rc" "secret-output failure rejected"; has "$out" '[REDACTED' "diagnostic secrets redacted"; no "$out" 'leak-token-987654321' "bearer absent from diagnostic"; no "$out" 'super secret value' "password absent from diagnostic"
+ev="$(grep 'verify-receipt' "$SB/.flow/events.jsonl" | tail -1)"; expected_sha="$(printf '%s' "$raw" | sha256sum | awk '{print $1}')"; has "$ev" "\"sha256\":\"$expected_sha\"" "receipt hashes raw unredacted bytes"
+rm -rf "$SB"
+
+echo "M) telemetry opt-outs affect logging only"
+for opt in FLOW_LOG_DISABLE DO_NOT_TRACK; do
+  mkcard ''
+  python3 - "$SB/cards/C-001.md" <<'PY'
+import sys
+p=sys.argv[1]; s=open(p).read().replace('status: todo\n','status: todo\nverify-command: echo unapproved\n',1); open(p,'w').write(s)
+PY
+  out="$(env "$opt=1" bash "$RUN" card done C-001 2>&1)"; rc=$?; ck 1 "$rc" "$opt unapproved still fails"; [ ! -e "$SB/unapproved" ] && ck 0 0 "$opt command not run" || ck 0 1 "$opt command not run"
+  mkdir -p "$SB/.flow"
+  printf 'C-001\techo unapproved\nC-001\tprintf fail; exit 3\nC-001\techo ran > ran.txt\n' > "$SB/.flow/verify-allowlist"
+  python3 - "$SB/cards/C-001.md" <<'PY'
+import sys
+p=sys.argv[1]; s=open(p).read().replace('echo unapproved','printf fail; exit 3'); open(p,'w').write(s)
+PY
+  out="$(env "$opt=1" bash "$RUN" card done C-001 2>&1)"; rc=$?; ck 1 "$rc" "$opt failing approved still fails"
+  python3 - "$SB/cards/C-001.md" <<'PY'
+import sys
+p=sys.argv[1]; s=open(p).read().replace('printf fail; exit 3','echo ran > ran.txt'); open(p,'w').write(s)
+PY
+  out="$(env "$opt=1" bash "$RUN" card done C-001 2>&1)"; rc=$?; ck 0 "$rc" "$opt passing approved succeeds"; [ -f "$SB/ran.txt" ] && ck 0 0 "$opt passing command executes" || ck 0 1 "$opt passing command executes"; st="$(sed -n 's/^status: *//p' "$SB/cards/C-001.md" | tr -d '[:space:]')"; ck done "$st" "$opt card becomes done"; no_ev="$(grep -c verify-receipt "$SB/.flow/events.jsonl" 2>/dev/null || true)"; ck 0 "${no_ev:-0}" "$opt suppresses receipt events"; rm -rf "$SB"
+done
+
+echo "N) non-canonical harness source prune resets sink and cursor"
+if [ -n "$PY" ] && "$PY" --version >/dev/null 2>&1; then
+  mkcard 'printf noncanonical'
+  bash "$RUN" card done C-001 >/dev/null 2>&1
+  grep 'verify-receipt' "$SB/.flow/events.jsonl" > "$SB/.flow/receipts.tmp"
+  cat "$SB/.flow/receipts.tmp" "$SB/.flow/receipts.tmp" > "$SB/.flow/events.jsonl"
+  rm -f "$SB/.flow/receipts.tmp"
+  FLOW_PROJECT_ROOT="$SB" "$PY" "$HARNESS_PY" init >/dev/null 2>&1
+  FLOW_PROJECT_ROOT="$SB" "$PY" "$HARNESS_PY" rollup --src "$SB/.flow/../.flow/events.jsonl" >/dev/null 2>&1
+  db="$SB/.flow/harness.db"
+  q="$($PY -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("select count(*) from verify_receipt").fetchone()[0])' "$db")"; ck 2 "$q" "non-canonical rollup inserted duplicate receipts"
+  FLOW_PROJECT_ROOT="$SB" "$PY" "$HARNESS_PY" prune --keep 1 >/dev/null 2>&1
+  q="$($PY -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("select count(*) from verify_receipt").fetchone()[0], c.execute("select count(*) from rollup_cursor").fetchone()[0])' "$db")"; ck '0 0' "$q" "prune clears receipt and cursor rows"
+  FLOW_PROJECT_ROOT="$SB" "$PY" "$HARNESS_PY" rollup >/dev/null 2>&1
+  q="$($PY -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("select count(*) from verify_receipt").fetchone()[0])' "$db")"; ck 1 "$q" "rollup repopulates after reset"
+  rm -rf "$SB"
+fi
 
 echo
 echo "RESULT: $pass passed, $fail failed"

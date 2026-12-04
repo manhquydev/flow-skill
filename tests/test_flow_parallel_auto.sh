@@ -213,6 +213,115 @@ ck 0 "$rc" "ready --json exit 0"
 no "$out" 'NEXT_VERB' "ready --json has no NEXT_VERB"
 rm -rf "$SB"
 
+echo "M) EMPTY-TOKEN-CARD: empty Allowed-files list opens its own wave (wildcard isolation)"
+setup_green
+# C-002 declares an Allowed files section with NO entries -> zero ownership
+# tokens -> wildcard: it must not share a wave with any other card.
+# C-003 shares bin/ with C-001 so it cannot join wave 1; with C-002 in wave 2,
+# C-003 must not join C-002's wildcard wave and must open wave 3.
+printf '# C-002\nstatus: todo\ndeps: none\nimplements: none\nrisk: standard\nrisk-reason: ordinary non-security work\nrisk-ack: none\n## Scope\ntwo\n## Allowed files\n\n## Verify\n- [x] ok\n## Done-evidence\ncli\n## Evidence\n$ curl https://x/healthz -> 200 PASS healthcheck\n' > "$SB/cards/C-002.md"
+printf '# C-003\nstatus: todo\ndeps: none\nimplements: none\nrisk: standard\nrisk-reason: ordinary non-security work\nrisk-ack: none\n## Scope\nthree\n## Allowed files\nbin/\n## Verify\n- [x] ok\n## Done-evidence\ncli\n## Evidence\n$ curl https://x/healthz -> 200 PASS healthcheck\n' > "$SB/cards/C-003.md"
+out="$(bash "$RUN" ready --json 2>&1)"; rc=$?
+ck 0 "$rc" "ready --json with empty-token card rc 0"
+py_res="$(python3 -c '
+import sys, json
+try:
+    d = json.loads(sys.argv[1])
+    b = dict((item["id"], item) for item in d.get("buildable", []))
+    assert sorted(b) == ["C-001", "C-002", "C-003"], "buildable ids: %s" % sorted(b)
+    assert b["C-002"]["allowed_files"] == [], "C-002 allowed not empty: %s" % b["C-002"].get("allowed_files")
+    assert b["C-003"]["allowed_files"] == ["bin/"], "C-003 allowed not bin/: %s" % b["C-003"].get("allowed_files")
+    assert d.get("groups") == [["C-001"], ["C-002"], ["C-003"]], "groups not split: %s" % d.get("groups")
+    assert b["C-001"]["wave"] != b["C-002"]["wave"], "C-001 and C-002 share a wave"
+    assert b["C-002"]["wave"] != b["C-003"]["wave"], "empty-token C-002 shares wave with subsequent card C-003"
+    assert b["C-001"]["wave"] != b["C-003"]["wave"], "C-001 and C-003 share a wave"
+    print("OK")
+except Exception as e:
+    print("ERR: %s" % e)
+' "$out")"
+ck "OK" "$py_res" "empty-token card isolated into its own wave"
+rm -rf "$SB"
+
+echo "N) SAME-FILE-CARDS: cards sharing an allowed file land in separate waves"
+setup_green
+printf '# C-002\nstatus: todo\ndeps: none\nimplements: none\nrisk: standard\nrisk-reason: ordinary non-security work\nrisk-ack: none\n## Scope\ntwo\n## Allowed files\nbin/\n## Verify\n- [x] ok\n## Done-evidence\ncli\n## Evidence\n$ curl https://x/healthz -> 200 PASS healthcheck\n' > "$SB/cards/C-002.md"
+printf '# C-003\nstatus: todo\ndeps: none\nimplements: none\nrisk: standard\nrisk-reason: ordinary non-security work\nrisk-ack: none\n## Scope\nthree\n## Allowed files\nbin/\n## Verify\n- [x] ok\n## Done-evidence\ncli\n## Evidence\n$ curl https://x/healthz -> 200 PASS healthcheck\n' > "$SB/cards/C-003.md"
+out="$(bash "$RUN" ready --json 2>&1)"; rc=$?
+ck 0 "$rc" "ready --json with conflicting cards rc 0"
+py_res="$(python3 -c '
+import sys, json
+try:
+    d = json.loads(sys.argv[1])
+    b = dict((item["id"], item) for item in d.get("buildable", []))
+    assert sorted(b) == ["C-001", "C-002", "C-003"], "buildable ids: %s" % sorted(b)
+    assert b["C-001"]["wave"] != b["C-002"]["wave"], "C-001/C-002 share a wave"
+    assert b["C-002"]["wave"] != b["C-003"]["wave"], "same-file cards share a wave"
+    assert b["C-001"]["wave"] != b["C-003"]["wave"], "C-001/C-003 share a wave"
+    assert d.get("groups") == [["C-001"], ["C-002"], ["C-003"]], "groups: %s" % d.get("groups")
+    print("OK")
+except Exception as e:
+    print("ERR: %s" % e)
+' "$out")"
+ck "OK" "$py_res" "same-file cards never share a wave"
+rm -rf "$SB"
+
+echo "O) READY-REPORT-KEYSET: exact key-set across planning-incomplete, green, auto-parallel, and blocked states"
+_check_ready_keys() {
+  python3 -c '
+import json, sys
+data = json.loads(sys.argv[1])
+expected = sorted(["schema_version", "kind", "planning_complete", "note", "buildable", "blocked", "warnings", "groups", "auto", "parallel_policy"])
+keys = sorted(data.keys())
+assert keys == expected, "top-level key mismatch: got %s expected %s" % (keys, expected)
+assert data["schema_version"] == 1
+assert data["kind"] == "ready.report"
+exp_item = sorted(["id", "deps", "allowed_files", "wave"])
+for item in data["buildable"]:
+    ik = sorted(item.keys())
+    assert ik == exp_item, "buildable item key mismatch: got %s expected %s" % (ik, exp_item)
+exp_blocked = sorted(["id", "reason"])
+for bitem in data["blocked"]:
+    bk = sorted(bitem.keys())
+    assert bk == exp_blocked, "blocked item key mismatch: got %s expected %s" % (bk, exp_blocked)
+print("OK")
+' "$1" 2>&1
+}
+
+# O1) planning incomplete
+SB="$(mktemp -d)"; export FLOW_PROJECT_ROOT="$SB"
+mkdir -p "$SB/.flow"
+git -C "$SB" init -q
+git -C "$SB" config user.email "t@example.com"
+git -C "$SB" config user.name "T"
+git -C "$SB" commit --allow-empty -qm init
+out="$(bash "$RUN" ready --json 2>&1)"; rc=$?
+ck 1 "$rc" "O1 planning incomplete ready --json rc 1"
+ck "OK" "$(_check_ready_keys "$out")" "O1 planning incomplete exact key-set"
+rm -rf "$SB"
+
+# O2) green default (INACTIVE, parallel_policy=false, buildable non-empty)
+setup_green
+out="$(bash "$RUN" ready --json 2>&1)"; rc=$?
+ck 0 "$rc" "O2 green ready --json rc 0"
+ck "OK" "$(_check_ready_keys "$out")" "O2 green exact key-set"
+
+# O3) auto --parallel ACTIVE (parallel_policy=true)
+bash "$RUN" attest semantic --stage 05-contract --revision HEAD --owner bin/owner_stage.txt >/dev/null
+bash "$RUN" auto --parallel >/dev/null 2>&1
+out="$(bash "$RUN" ready --json 2>&1)"; rc=$?
+ck 0 "$rc" "O3 auto --parallel ready --json rc 0"
+ck "OK" "$(_check_ready_keys "$out")" "O3 auto --parallel exact key-set"
+has "$out" '"auto":"ACTIVE"' "O3 auto is ACTIVE"
+has "$out" '"parallel_policy":true' "O3 parallel_policy is true"
+
+# O4) blocked card (unmet deps -> blocked[] non-empty)
+printf '# C-002\nstatus: todo\ndeps: C-001\nimplements: none\nrisk: standard\nrisk-reason: ordinary non-security work\nrisk-ack: none\n## Scope\ntwo\n## Allowed files\nlib/\n## Verify\n- [x] ok\n## Done-evidence\ncli\n## Evidence\n$ curl https://x/healthz -> 200 PASS healthcheck\n' > "$SB/cards/C-002.md"
+out="$(bash "$RUN" ready --json 2>&1)"; rc=$?
+ck 0 "$rc" "O4 blocked card ready --json rc 0"
+ck "OK" "$(_check_ready_keys "$out")" "O4 blocked card exact key-set"
+has "$out" '"blocked":\[{"id":"C-002"' "O4 blocked[] contains C-002"
+rm -rf "$SB"
+
 echo
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
