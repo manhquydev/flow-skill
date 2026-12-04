@@ -310,6 +310,18 @@ sedi 's/^stage: 05-contract/stage: 05-contract/' "$COST"
 write_sample
 sedi 's/^price_table_version: .*/price_table_version: bogus-2099-01-01/' "$COST"
 ck "cost stage 05-contract: invalid" "$(cost_status)" "tampered price table version invalid"
+write_sample
+sedi 's/^input_price_mcr_per_1k: .*/input_price_mcr_per_1k: 0/; s/^output_price_mcr_per_1k: .*/output_price_mcr_per_1k: 0/; s/^cost_mcredits: .*/cost_mcredits: 0/; s/^budget_status: .*/budget_status: within/' "$COST"
+out="$(bash "$RUN" attest cost status --stage 05-contract 2>&1)"
+has "$out" 'cost stage 05-contract: invalid' "known-model spoofed prices invalid"
+has "$out" 'prices do not match price table' "known-model spoofed price warning"
+bash "$RUN" attest cost record --stage 05-contract --model-id unknown-model --input-tokens 1 --output-tokens 1 >/dev/null 2>&1
+sedi 's/^input_price_mcr_per_1k: unknown/input_price_mcr_per_1k: 100/; s/^output_price_mcr_per_1k: unknown/output_price_mcr_per_1k: 200/; s/^cost_mcredits: unknown/cost_mcredits: 300/; s/^budget_status: none/budget_status: within/' "$COST"
+out="$(bash "$RUN" attest cost status --stage 05-contract 2>&1)"
+has "$out" 'cost stage 05-contract: invalid' "unknown-model spoofed numeric prices invalid"
+has "$out" 'prices do not match price table' "unknown-model spoofed price warning"
+sedi 's/^input_price_mcr_per_1k: 100/input_price_mcr_per_1k: unknown/; s/^output_price_mcr_per_1k: 200/output_price_mcr_per_1k: 2000/; s/^cost_mcredits: 300/cost_mcredits: unknown/; s/^budget_status: within/budget_status: none/' "$COST"
+ck "cost stage 05-contract: invalid" "$(bash "$RUN" attest cost status --stage 05-contract 2>/dev/null | grep '^cost stage')" "mixed unknown and integer prices invalid"
 bash "$RUN" attest cost record --stage 04-adr --model-id unknown-model --input-tokens 1 --output-tokens 1 >/dev/null 2>&1
 COST="$SB/.flow/attestations/cost/stage-04-adr.receipt"
 grep -qx 'budget_cap_mcredits: none' "$COST" && ck yes yes "unknown model default cap none" || ck yes no "unknown model default cap none"

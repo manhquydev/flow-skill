@@ -924,7 +924,7 @@ _att_cost_path() { # $1 stage
 }
 
 _att_cost_parse() { # $1 path $2 expected stage — sets _ATT_C_* ; sets _ATT_COST_ERR on failure; return 0 valid
-  local f="$1" expected_stage="${2:-}" line k v seen="" n=0 size expect
+  local f="$1" expected_stage="${2:-}" line k v seen="" n=0 size expect prices exp_in exp_out
   _ATT_C_schema=""; _ATT_C_run_id=""; _ATT_C_stage=""; _ATT_C_subject_fingerprint=""
   _ATT_C_attestation_ref=""; _ATT_C_model_id=""; _ATT_C_input_tokens=""; _ATT_C_output_tokens=""
   _ATT_C_token_count_source=""; _ATT_C_price_table_version=""
@@ -1004,6 +1004,12 @@ _att_cost_parse() { # $1 path $2 expected stage — sets _ATT_C_* ; sets _ATT_CO
   [ "$_ATT_C_price_table_version" = "$_ATT_COST_PRICE_TABLE_VERSION" ] || { _ATT_COST_ERR="unknown price_table_version"; return 1; }
   case "$_ATT_C_input_price_mcr_per_1k" in unknown) : ;; *) _att_cost_valid_uint "$_ATT_C_input_price_mcr_per_1k" 6 || { _ATT_COST_ERR="input_price_mcr_per_1k invalid"; return 1; } ;; esac
   case "$_ATT_C_output_price_mcr_per_1k" in unknown) : ;; *) _att_cost_valid_uint "$_ATT_C_output_price_mcr_per_1k" 6 || { _ATT_COST_ERR="output_price_mcr_per_1k invalid"; return 1; } ;; esac
+  prices="$(_att_cost_price "$_ATT_C_model_id")"
+  exp_in="${prices%% *}"; exp_out="${prices##* }"
+  [ "$_ATT_C_input_price_mcr_per_1k" = "$exp_in" ] && [ "$_ATT_C_output_price_mcr_per_1k" = "$exp_out" ] || {
+    _ATT_COST_ERR="prices do not match price table $_ATT_COST_PRICE_TABLE_VERSION for $_ATT_C_model_id"
+    return 1
+  }
   case "$_ATT_C_cost_mcredits" in unknown) : ;; *) _att_cost_valid_uint "$_ATT_C_cost_mcredits" 18 || { _ATT_COST_ERR="cost_mcredits invalid"; return 1; } ;; esac
   case "$_ATT_C_budget_cap_mcredits" in none) : ;; *) _att_cost_valid_uint "$_ATT_C_budget_cap_mcredits" 18 || { _ATT_COST_ERR="budget_cap_mcredits invalid"; return 1; } ;; esac
   case "$_ATT_C_budget_status" in none|within|exceeded|unpriced) : ;; *) _ATT_COST_ERR="budget_status invalid"; return 1 ;; esac
