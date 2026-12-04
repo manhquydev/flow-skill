@@ -254,13 +254,13 @@ contract_fingerprint: git-<sha1|sha256>:<object-id>
 
 Activation (`flow auto`) requires, atomically after preflight:
 
-- Git repo; main worktree on attached integration branch
+- Git repo; main worktree on attached integration branch (linked/detached refuse)
 - Reliable process-group supervisor (else refuse live auto)
 - Planning complete + ≥1 card
 - Full risk set valid (no `unknown`, valid security ack)
-- Accepted Stage 05 `semantic_gate` receipt
+- Accepted Current Stage 05 `semantic_gate` receipt
 
-Card/live receipts gate later transitions, not activation.
+Card/live receipts gate transitions after activation.
 `flow auto stop` clears state. Status/resume show `INACTIVE|ACTIVE|STALE|INVALID`.
 
 ### Enforcement matrix
@@ -296,7 +296,7 @@ flow attest semantic --card <id> --base <rev> --revision <rev> --owner <manifest
 flow attest live-verify <id> --revision <rev> --owner <manifest>
 flow attest status [<stage|card>]
 flow attest recover <C-NNN> --mark-failed
-flow attest cost record|status --stage <stage> [options]
+flow attest cost record|status [--stage <stage>] [options]
 flow auto
 flow auto stop
 ```
@@ -311,9 +311,8 @@ Exit codes:
 ## Process supervisor (attestation only)
 
 Argv-safe: fixed cwd = logical checkout root, process group ownership,
-independent + capped stdout/stderr, TERM → grace → KILL → wait.
-Capability probe: without a reliable process-group supervisor, live
-verification and auto activation fail closed (no unbounded fallback).
+independent + combined stdout/stderr caps, TERM → grace → KILL → wait.
+Without a reliable process-group supervisor, live verification and auto activation fail closed.
 
 Usage/event logs record only subcommand, subject ID, result
 class, duration bucket — never argv after `--`, raw output, or secrets.
@@ -326,7 +325,7 @@ through irreversible side effects (graph/harness/removal).
 
 ## Backward compatibility
 
-- Without auto state: warnings only; pre-v0.28 exit codes.
+Without auto state (manual/teach/work): warnings only; pre-v0.28 exit codes.
 - Planning `next` never hard-enforced in v0.28.
 - Bash + Git floor; Python/SQLite optional, never required for receipts.
 - Harness `risk_lane` remains separate advisory taxonomy (no silent sync).

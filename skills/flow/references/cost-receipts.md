@@ -28,15 +28,15 @@ Required keys, **canonical order**, single-line `key: value`:
 | # | Key | Type |
 |---|-----|------|
 | 1 | `schema` | literal `flow-cost/v1` |
-| 2 | `run_id` | `[A-Za-z0-9._-]{1,64}`, minted `run-YYYYMMDD-HHMMSS-<6 lowercase hex>` |
+| 2 | `run_id` | `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`, minted `run-YYYYMMDD-HHMMSS-<6 lowercase hex>` |
 | 3 | `stage` | one of `00-idea`, `00-inspect`, `01-research`, `02-scope`, `03-prd`, `04-adr`, `05-contract` |
 | 4 | `subject_fingerprint` | `git-sha1:<40 hex>` or `git-sha256:<64 hex>`, copied from the stage attestation receipt when one exists, else the stage blob at HEAD |
 | 5 | `attestation_ref` | `none` or a relative path, e.g. `.flow/attestations/semantic_gate/stage-05-contract.receipt` |
-| 6 | `model_id` | single token, no spaces, ≤128 bytes — the model as billed |
+| 6 | `model_id` | printable non-whitespace ASCII (0x21–0x7e), ≤128 bytes — the model as billed |
 | 7 | `input_tokens` | non-negative integer, ≤12 digits |
 | 8 | `output_tokens` | non-negative integer, ≤12 digits; 0 is legal |
 | 9 | `token_count_source` | `reported` (provider usage) or `estimated` (counted locally) |
-| 10 | `price_table_version` | `[A-Za-z0-9._-]{1,64}`, e.g. `widelai-2026-11-12` |
+| 10 | `price_table_version` | `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`, e.g. `widelai-2026-11-12` |
 | 11 | `input_price_mcr_per_1k` | integer or `unknown` |
 | 12 | `output_price_mcr_per_1k` | integer or `unknown` |
 | 13 | `cost_mcredits` | integer or `unknown`; `ceil((in*in_price + out*out_price) / 1000)` |
@@ -60,10 +60,10 @@ choice; routing is recorded, not policed.
 | `claude-opus-5.5` | 800 | 4000 |
 | `claude-fable-5.1` | 2000 | 10000 |
 
-`price_table_version` is date-based (`widelai-YYYY-MM-DD`); a new table
+Only compiled version `widelai-2026-11-12` is accepted; unknown versions are rejected. Unsigned integer fields are canonical: no leading zeroes except `0`. `price_table_version` is date-based (`widelai-YYYY-MM-DD`); a new table
 gets a new version label, never a silent edit. A model with no table entry
 is recorded with both prices `unknown`, `cost_mcredits: unknown`, and
-`budget_status: unpriced` — never a fallback price, never 0.
+`budget_status: none` without a cap, or `unpriced` with a numeric cap — never a fallback price, never 0.
 
 ## Parser rules
 
@@ -74,7 +74,7 @@ receipt content; CRLF normalized on read. Additionally the parser
 recomputes the arithmetic and checks status consistency:
 
 - Prices known ⇒ `cost_mcredits` must equal the recomputed ceil value.
-- `cost_mcredits: unknown` ⇔ `budget_status: unpriced`.
+- `cost_mcredits: unknown` requires `budget_status: none` when cap is `none`, otherwise `unpriced`.
 - Cap `none` ⇔ status `none`; cost ≤ cap ⇔ `within`; cost > cap ⇔
   `exceeded`.
 
@@ -93,7 +93,7 @@ skipped, never blocking.
 - Missing: no file for the stage. No usage numbers ⇒ write **no** receipt;
   missing is warn-only.
 - Invalid: parse failure (see above); treated as missing.
-- Both token counts 0 on a completed stage ⇒ warn `no usage recorded`
+- Both token counts 0 ⇒ warn `no usage recorded`
   (suspect, not free).
 - Over cap ⇒ record the real totals, status `exceeded`, warn with the
   overage. Never truncate or clamp to the cap.
@@ -108,9 +108,9 @@ Sonnet 5.5, 12,000 input + 3,000 output tokens, cap 50,000 mcr:
 
 ```text
 schema: flow-cost/v1
-run_id: run-20261112-000001
+run_id: run-20261112-000001-a1b2c3
 stage: 05-contract
-subject_fingerprint: git-sha1:<object-id of the subject>
+subject_fingerprint: git-sha1:0123456789abcdef0123456789abcdef01234567
 attestation_ref: .flow/attestations/semantic_gate/stage-05-contract.receipt
 model_id: claude-sonnet-5.5
 input_tokens: 12000

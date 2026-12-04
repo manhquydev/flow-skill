@@ -808,7 +808,7 @@ _att_chain_verify() { # exit 0 OK, 1 BROKEN/MISMATCH/MISSING/UNTRACKED, 2 NO-LED
       rkey="$rkind/$rst/$rsid"
       grep -qxF "$rkey" "$keysf" 2>/dev/null || { echo "chain: UNTRACKED $rf (receipt has no ledger entry)"; untracked=1; break; }
     done <<EOF
-$(find "$(_att_dir)" -type f -name '*.receipt' ! -path '*/cost/*' 2>/dev/null)
+$(find "$(_att_dir)" -type f -name '*.receipt' ! -path "$(_att_dir)/cost/*" 2>/dev/null)
 EOF
     rm -f "$keysf" 2>/dev/null || true
     [ "$untracked" -eq 0 ] || { rm -f "$tmpf" 2>/dev/null || true; return 1; }
@@ -853,22 +853,36 @@ _att_cost_mint_run_id() { # run-YYYYMMDD-HHMMSS-<6 lowercase hex>
 }
 
 _att_cost_compute() { # $1 in $2 out $3 in_price $4 out_price -> ceil((in*ip + out*op)/1000)
-  printf '%s' $(( ($1 * $3 + $2 * $4 + 999) / 1000 ))
+  printf '%s' $(( (10#$1 * 10#$3 + 10#$2 * 10#$4 + 999) / 1000 ))
 }
 
 _att_cost_valid_uint() { # $1 value $2 max digits
-  case "$1" in ""|*[!0-9]*) return 1 ;; esac
+  local LC_ALL=C
+  case "$1" in
+    0) return 0 ;;
+    [1-9]*) case "$1" in *[!0-9]*) return 1 ;; esac ;;
+    *) return 1 ;;
+  esac
   [ "${#1}" -le "$2" ]
 }
 
+_att_cost_valid_model_id() { # printable non-whitespace model identifier, max 128 bytes
+  local LC_ALL=C
+  [ "${#1}" -ge 1 ] && [ "${#1}" -le 128 ] || return 1
+  case "$1" in *[!!-~]*) return 1 ;; esac
+  return 0
+}
+
 _att_cost_valid_label() { # run_id / price_table_version: [A-Za-z0-9][A-Za-z0-9._-]{0,63}
-  case "$1" in
-    [A-Za-z0-9][A-Za-z0-9._-]*) [ "${#1}" -le 64 ] && return 0 ;;
-  esac
-  return 1
+  local LC_ALL=C
+  [ "${#1}" -ge 1 ] && [ "${#1}" -le 64 ] || return 1
+  case "$1" in [A-Za-z0-9]*) : ;; *) return 1 ;; esac
+  case "$1" in *[!A-Za-z0-9._-]*) return 1 ;; esac
+  return 0
 }
 
 _att_cost_valid_timestamp() { # UTC YYYY-MM-DDTHH:MM:SSZ (shape only)
+  local LC_ALL=C
   case "$1" in
     [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) return 0 ;;
   esac
@@ -876,7 +890,7 @@ _att_cost_valid_timestamp() { # UTC YYYY-MM-DDTHH:MM:SSZ (shape only)
 }
 
 _att_cost_valid_rel_ref() { # none | relative path, no traversal (mirrors _att_valid_repo_ref, no repo: prefix)
-  local r="$1" p
+  local LC_ALL=C r="$1" p
   case "$r" in
     none) return 0 ;;
   esac
@@ -885,12 +899,13 @@ _att_cost_valid_rel_ref() { # none | relative path, no traversal (mirrors _att_v
     ""|/*|*..*|*"//"*|*\\*) return 1 ;;
   esac
   case "/$p/" in *"//"*|*"/./"*|*"/../"*) return 1 ;; esac
+  case "$p" in *[!A-Za-z0-9._/-]*) return 1 ;; esac
   [ "${#p}" -le 256 ] || return 1
   return 0
 }
 
 _att_cost_valid_fingerprint() { # git-sha1:<40 hex> | git-sha256:<64 hex>
-  local oid
+  local LC_ALL=C oid
   case "$1" in
     git-sha1:*)
       oid="${1#git-sha1:}"
@@ -908,8 +923,8 @@ _att_cost_path() { # $1 stage
   printf '%s/cost/stage-%s.receipt' "$(_att_dir)" "$1"
 }
 
-_att_cost_parse() { # $1 path — sets _ATT_C_* ; sets _ATT_COST_ERR on failure; return 0 valid
-  local f="$1" line k v seen="" n=0 size expect
+_att_cost_parse() { # $1 path $2 expected stage — sets _ATT_C_* ; sets _ATT_COST_ERR on failure; return 0 valid
+  local f="$1" expected_stage="${2:-}" line k v seen="" n=0 size expect
   _ATT_C_schema=""; _ATT_C_run_id=""; _ATT_C_stage=""; _ATT_C_subject_fingerprint=""
   _ATT_C_attestation_ref=""; _ATT_C_model_id=""; _ATT_C_input_tokens=""; _ATT_C_output_tokens=""
   _ATT_C_token_count_source=""; _ATT_C_price_table_version=""
@@ -978,14 +993,15 @@ _att_cost_parse() { # $1 path — sets _ATT_C_* ; sets _ATT_COST_ERR on failure;
   [ "$_ATT_C_schema" = "$_ATT_COST_SCHEMA" ] || { _ATT_COST_ERR="schema must be $_ATT_COST_SCHEMA"; return 1; }
   _att_cost_valid_label "$_ATT_C_run_id" || { _ATT_COST_ERR="run_id invalid"; return 1; }
   _att_cost_is_stage "$_ATT_C_stage" || { _ATT_COST_ERR="stage invalid"; return 1; }
+  if [ -n "$expected_stage" ] && [ "$_ATT_C_stage" != "$expected_stage" ]; then _ATT_COST_ERR="stage does not match receipt filename"; return 1; fi
   _att_cost_valid_fingerprint "$_ATT_C_subject_fingerprint" || { _ATT_COST_ERR="subject_fingerprint invalid"; return 1; }
   _att_cost_valid_rel_ref "$_ATT_C_attestation_ref" || { _ATT_COST_ERR="attestation_ref invalid"; return 1; }
-  case "$_ATT_C_model_id" in ""|*" "*|*$'\t'*) _ATT_COST_ERR="model_id invalid"; return 1 ;; esac
-  [ "${#_ATT_C_model_id}" -le 128 ] || { _ATT_COST_ERR="model_id oversized"; return 1; }
+  _att_cost_valid_model_id "$_ATT_C_model_id" || { _ATT_COST_ERR="model_id invalid"; return 1; }
   _att_cost_valid_uint "$_ATT_C_input_tokens" 12 || { _ATT_COST_ERR="input_tokens invalid"; return 1; }
   _att_cost_valid_uint "$_ATT_C_output_tokens" 12 || { _ATT_COST_ERR="output_tokens invalid"; return 1; }
   case "$_ATT_C_token_count_source" in reported|estimated) : ;; *) _ATT_COST_ERR="token_count_source invalid"; return 1 ;; esac
   _att_cost_valid_label "$_ATT_C_price_table_version" || { _ATT_COST_ERR="price_table_version invalid"; return 1; }
+  [ "$_ATT_C_price_table_version" = "$_ATT_COST_PRICE_TABLE_VERSION" ] || { _ATT_COST_ERR="unknown price_table_version"; return 1; }
   case "$_ATT_C_input_price_mcr_per_1k" in unknown) : ;; *) _att_cost_valid_uint "$_ATT_C_input_price_mcr_per_1k" 6 || { _ATT_COST_ERR="input_price_mcr_per_1k invalid"; return 1; } ;; esac
   case "$_ATT_C_output_price_mcr_per_1k" in unknown) : ;; *) _att_cost_valid_uint "$_ATT_C_output_price_mcr_per_1k" 6 || { _ATT_COST_ERR="output_price_mcr_per_1k invalid"; return 1; } ;; esac
   case "$_ATT_C_cost_mcredits" in unknown) : ;; *) _att_cost_valid_uint "$_ATT_C_cost_mcredits" 18 || { _ATT_COST_ERR="cost_mcredits invalid"; return 1; } ;; esac
@@ -994,7 +1010,11 @@ _att_cost_parse() { # $1 path — sets _ATT_C_* ; sets _ATT_COST_ERR on failure;
   _att_cost_valid_timestamp "$_ATT_C_timestamp" || { _ATT_COST_ERR="timestamp invalid"; return 1; }
   if [ "$_ATT_C_input_price_mcr_per_1k" = "unknown" ] || [ "$_ATT_C_output_price_mcr_per_1k" = "unknown" ]; then
     [ "$_ATT_C_cost_mcredits" = "unknown" ] || { _ATT_COST_ERR="cost_mcredits must be unknown when a price is unknown"; return 1; }
-    [ "$_ATT_C_budget_status" = "unpriced" ] || { _ATT_COST_ERR="budget_status must be unpriced when cost is unknown"; return 1; }
+    if [ "$_ATT_C_budget_cap_mcredits" = "none" ]; then
+      [ "$_ATT_C_budget_status" = "none" ] || { _ATT_COST_ERR="budget_status must be none without a cap"; return 1; }
+    else
+      [ "$_ATT_C_budget_status" = "unpriced" ] || { _ATT_COST_ERR="budget_status must be unpriced when cost is unknown with a cap"; return 1; }
+    fi
   else
     [ "$_ATT_C_cost_mcredits" != "unknown" ] || { _ATT_COST_ERR="cost_mcredits must be an integer when prices are known"; return 1; }
     expect="$(_att_cost_compute "$_ATT_C_input_tokens" "$_ATT_C_output_tokens" "$_ATT_C_input_price_mcr_per_1k" "$_ATT_C_output_price_mcr_per_1k")"
@@ -1034,10 +1054,10 @@ _att_cost_stale_reason() { # uses _ATT_C_* from a prior _att_cost_parse; sets _A
   return 1
 }
 
-_att_cost_status() { # $1 path -> missing|invalid|stale|current ; 0 only for current
-  local path="$1"
+_att_cost_status() { # $1 path $2 expected stage -> missing|invalid|stale|current ; 0 only for current
+  local path="$1" stage="${2:-}"
   if [ ! -f "$path" ]; then echo "missing"; return 1; fi
-  if ! _att_cost_parse "$path"; then echo "invalid"; return 1; fi
+  if ! _att_cost_parse "$path" "$stage"; then echo "invalid"; return 1; fi
   if _att_cost_stale_reason; then echo "stale"; return 1; fi
   echo "current"; return 0
 }
@@ -1049,7 +1069,7 @@ _att_cost_warn() { # $1 stage — warn-only: always return 0, warnings to stderr
     echo "WARNING: cost receipt missing for stage $stage (accounting evidence only; attestation verdict unaffected; see references/cost-receipts.md)" >&2
     return 0
   fi
-  if ! _att_cost_parse "$path"; then
+  if ! _att_cost_parse "$path" "$stage"; then
     echo "WARNING: cost receipt for stage $stage is invalid: ${_ATT_COST_ERR:-parse error} (treated as missing; attestation verdict unaffected)" >&2
     return 0
   fi
@@ -1067,7 +1087,7 @@ _att_cost_warn() { # $1 stage — warn-only: always return 0, warnings to stderr
     return 0
   fi
   if [ "$_ATT_C_budget_status" = "exceeded" ]; then
-    over=$(( _ATT_C_cost_mcredits - _ATT_C_budget_cap_mcredits ))
+    over=$(( 10#$_ATT_C_cost_mcredits - 10#$_ATT_C_budget_cap_mcredits ))
     echo "WARNING: cost receipt for stage $stage exceeded its budget cap by ${over} mcr (cost $_ATT_C_cost_mcredits mcr vs cap $_ATT_C_budget_cap_mcredits mcr; attestation verdict unaffected)" >&2
   fi
   return 0
@@ -1124,8 +1144,8 @@ _att_cost_record() { # flow attest cost record --stage S --model-id M --input-to
   _att_cost_valid_uint "$out_tok" 12 || { echo "FAIL: --output-tokens must be a non-negative integer (<=12 digits)"; return 2; }
   case "$cap" in none) : ;; *) _att_cost_valid_uint "$cap" 18 || { echo "FAIL: --budget-cap-mcredits must be an integer or 'none'"; return 2; } ;; esac
   _att_cost_valid_label "$ptv" || { echo "FAIL: --price-table-version invalid"; return 2; }
-  case "$model" in ""|*" "*|*$'\t'*) echo "FAIL: --model-id must be a single token (no spaces)"; return 2 ;; esac
-  [ "${#model}" -le 128 ] || { echo "FAIL: --model-id too long"; return 2; }
+  [ "$ptv" = "$_ATT_COST_PRICE_TABLE_VERSION" ] || { echo "FAIL: unknown --price-table-version '$ptv'"; return 2; }
+  _att_cost_valid_model_id "$model" || { echo "FAIL: --model-id must be printable, non-whitespace, and at most 128 characters"; return 2; }
   [ -z "$run_id" ] && run_id="$(_att_cost_mint_run_id)"
   _att_cost_valid_label "$run_id" || { echo "FAIL: --run-id invalid"; return 2; }
   if [ -z "$fp" ]; then
@@ -1152,7 +1172,7 @@ _att_cost_record() { # flow attest cost record --stage S --model-id M --input-to
   in_price="${prices%% *}"; out_price="${prices##* }"
   if [ "$in_price" = "unknown" ] || [ "$out_price" = "unknown" ]; then
     echo "WARNING: model '$model' is not in price table $_ATT_COST_PRICE_TABLE_VERSION; recording unpriced receipt (no fallback price, cost unknown)" >&2
-    cost="unknown"; status="unpriced"
+    cost="unknown"; if [ "$cap" = "none" ]; then status="none"; else status="unpriced"; fi
   else
     cost="$(_att_cost_compute "$in_tok" "$out_tok" "$in_price" "$out_price")"
     if [ "$cap" = "none" ]; then status="none";
@@ -1196,13 +1216,13 @@ _att_cost_status_cmd() { # flow attest cost status [--stage S]
   done
   if [ -n "$stage" ]; then
     _att_cost_is_stage "$stage" || { echo "FAIL: unknown stage '$stage'"; return 2; }
-    st="$(_att_cost_status "$(_att_cost_path "$stage")" 2>/dev/null || true)"
+    st="$(_att_cost_status "$(_att_cost_path "$stage")" "$stage" 2>/dev/null || true)"
     echo "cost stage $stage: $st"
     _att_cost_warn "$stage"
     return 0
   fi
   for s in $_ATT_COST_STAGES; do
-    st="$(_att_cost_status "$(_att_cost_path "$s")" 2>/dev/null || true)"
+    st="$(_att_cost_status "$(_att_cost_path "$s")" "$s" 2>/dev/null || true)"
     echo "cost stage $s: $st"
     _att_cost_warn "$s"
   done
@@ -1951,7 +1971,13 @@ cmd_attest() {
         if _att_is_stage "$target"; then
           path="$(_att_receipt_path semantic_gate stage "$target")"
           echo "semantic_gate stage $target: $(_att_receipt_status "$path" 2>/dev/null || echo missing)"
-          cst="$(_att_cost_status "$(_att_cost_path "$target")" 2>/dev/null || true)"
+          if _att_cost_is_stage "$target"; then
+            cst="$(_att_cost_status "$(_att_cost_path "$target")" "$target" 2>/dev/null || true)"
+            echo "cost stage $target: $cst"
+            _att_cost_warn "$target"
+          fi
+        elif _att_cost_is_stage "$target"; then
+          cst="$(_att_cost_status "$(_att_cost_path "$target")" "$target" 2>/dev/null || true)"
           echo "cost stage $target: $cst"
           _att_cost_warn "$target"
         else

@@ -245,7 +245,8 @@ rm -rf "$SB"
 
 echo "I) flow next warns on missing cost receipt (warn-only, does not block)"
 setup_repo
-out="$(bash "$RUN" next 2>&1 || true)"
+out="$(bash "$RUN" next 2>&1)"; rc=$?
+ck 0 "$rc" "flow next exits 0 (warn-only)"
 has "$out" 'cost receipt missing for stage' "next warns about missing cost receipt"
 rm -rf "$SB"
 
@@ -267,6 +268,91 @@ has "$out" 'cost stage 05-contract: current' "all-stage listing shows current 05
 has "$out" 'cost stage 00-idea: missing' "all-stage listing shows missing 00-idea"
 has "$out" 'cost stage 00-inspect: missing' "all-stage listing shows missing 00-inspect"
 rm -rf "$SB"
+
+echo "L) PR #115 review regression tests"
+# Keep this section portable to the system Bash 3.2 shipped with macOS.
+setup_repo
+TMP_COST_PARENT="$(mktemp -d)"
+mkdir -p "$TMP_COST_PARENT/cost"
+cp -R "$SB" "$TMP_COST_PARENT/cost/repo"
+SB="$TMP_COST_PARENT/cost/repo"; export FLOW_PROJECT_ROOT="$SB"
+COST="$SB/.flow/attestations/cost/stage-05-contract.receipt"
+bash "$RUN" attest semantic --stage 05-contract --revision HEAD --owner bin/owner_semantic_stage.txt >/dev/null 2>&1
+bash "$RUN" attest cost record --stage 05-contract --model-id claude-sonnet-5.5 --input-tokens 1 --output-tokens 1 >/dev/null 2>&1
+bash "$RUN" attest verify-chain >/dev/null 2>&1; ck 0 $? "parent /cost/ path does not hide valid chain"
+mkdir -p "$SB/.flow/attestations/semantic_gate"
+printf 'untracked\n' > "$SB/.flow/attestations/semantic_gate/untracked.receipt"
+out="$(bash "$RUN" attest verify-chain 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && has "$out" 'UNTRACKED' "untracked receipt detected under parent /cost/" || ck nonzero "$rc" "untracked receipt detected under parent /cost/"
+rm -rf "$SB" "$TMP_COST_PARENT"
+
+setup_repo
+for bad in 08 09 0100; do
+  bash "$RUN" attest cost record --stage 05-contract --model-id claude-sonnet-5.5 --input-tokens "$bad" --output-tokens 0 >/dev/null 2>&1; ck 2 $? "leading-zero input $bad rejected"
+done
+bash "$RUN" attest cost record --stage 05-contract --model-id claude-sonnet-5.5 --input-tokens 0 --output-tokens 09 >/dev/null 2>&1; ck 2 $? "leading-zero output rejected"
+bash "$RUN" attest cost record --stage 05-contract --model-id claude-sonnet-5.5 --input-tokens 0 --output-tokens 0 >/dev/null 2>&1; ck 0 $? "zero tokens accepted"
+bash "$RUN" attest cost record --stage 05-contract --model-id claude-sonnet-5.5 --input-tokens 0 --output-tokens 0 --budget-cap-mcredits 00 >/dev/null 2>&1; ck 2 $? "leading-zero cap rejected"
+for bad in 'bad run' 'bad/run' '.leadingdot' $'bad\nline'; do
+  bash "$RUN" attest cost record --stage 05-contract --model-id claude-sonnet-5.5 --input-tokens 1 --output-tokens 1 --run-id "$bad" >/dev/null 2>&1; ck 2 $? "invalid run label rejected"
+done
+for bad in 'bad model' $'bad\tmodel' $'bad\nstage: 04-adr'; do
+  bash "$RUN" attest cost record --stage 05-contract --model-id "$bad" --input-tokens 1 --output-tokens 1 >/dev/null 2>&1; ck 2 $? "invalid model label rejected"
+done
+bash "$RUN" attest cost record --stage 05-contract --model-id claude-sonnet-5.5 --input-tokens 1 --output-tokens 1 --subject-fingerprint $'git-sha1:0000000000000000000000000000000000000000\nextra: 1' >/dev/null 2>&1; ck 2 $? "fingerprint newline injection rejected"
+bash "$RUN" attest cost record --stage 04-adr --model-id claude-sonnet-5.5 --input-tokens 1 --output-tokens 1 >/dev/null 2>&1
+cp "$SB/.flow/attestations/cost/stage-04-adr.receipt" "$SB/.flow/attestations/cost/stage-05-contract.receipt"
+out="$(bash "$RUN" attest cost status --stage 05-contract 2>&1)"
+has "$out" 'cost stage 05-contract: invalid' "stage mismatch is invalid"
+has "$out" 'stage does not match' "stage mismatch warning"
+bash "$RUN" attest cost record --stage 05-contract --model-id claude-sonnet-5.5 --input-tokens 1 --output-tokens 1 --price-table-version bogus-2099-01-01 >/dev/null 2>&1; ck 2 $? "bogus price table version rejected"
+sedi 's/^stage: 05-contract/stage: 05-contract/' "$COST"
+write_sample
+sedi 's/^price_table_version: .*/price_table_version: bogus-2099-01-01/' "$COST"
+ck "cost stage 05-contract: invalid" "$(cost_status)" "tampered price table version invalid"
+bash "$RUN" attest cost record --stage 04-adr --model-id unknown-model --input-tokens 1 --output-tokens 1 >/dev/null 2>&1
+COST="$SB/.flow/attestations/cost/stage-04-adr.receipt"
+grep -qx 'budget_cap_mcredits: none' "$COST" && ck yes yes "unknown model default cap none" || ck yes no "unknown model default cap none"
+grep -qx 'budget_status: none' "$COST" && ck yes yes "unknown model no-cap status none" || ck yes no "unknown model no-cap status none"
+ck "cost stage 04-adr: current" "$(bash "$RUN" attest cost status --stage 04-adr 2>/dev/null | grep '^cost stage')" "unknown no-cap current"
+sedi 's/^budget_status: none/budget_status: unpriced/' "$COST"
+ck "cost stage 04-adr: invalid" "$(bash "$RUN" attest cost status --stage 04-adr 2>/dev/null | grep '^cost stage')" "none cap cannot be unpriced"
+bash "$RUN" attest cost record --stage 03-prd --model-id unknown-model --input-tokens 1 --output-tokens 1 --budget-cap-mcredits 5000 >/dev/null 2>&1
+has "$(bash "$RUN" attest cost status --stage 03-prd 2>&1)" 'unverifiable' "priced cap warns unverifiable"
+out="$(bash "$RUN" attest status 00-inspect 2>&1)"
+has "$out" 'cost stage 00-inspect:' "00-inspect status aligned to cost"
+NON_GIT="$(mktemp -d)"; mkdir -p "$NON_GIT/flow"
+for s in 00-idea 00-inspect 01-research 02-scope 03-prd 04-adr 05-contract; do printf '# %s\n' "$s" > "$NON_GIT/flow/$s.md"; done
+FLOW_PROJECT_ROOT="$NON_GIT" bash "$RUN" next >"$NON_GIT/out" 2>"$NON_GIT/err"; rc=$?
+ck 0 "$rc" "non-git flow next warn-only"
+has "$(cat "$NON_GIT/err")" 'cost receipt' "non-git next warns about cost"
+rm -rf "$NON_GIT"
+printf '# 00-inspect\n- [ ] assessment pending\n' > "$SB/flow/00-inspect.md"
+out="$(bash "$RUN" next 2>&1)"
+has "$out" 'cost receipt missing for stage 00-inspect' "uncleaned 00-inspect cost warning"
+rm -rf "$SB"
+
+example_tmp="$(mktemp)"
+python3 - "$HERE/../skills/flow/references/cost-receipts.md" "$example_tmp" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"```[A-Za-z0-9_-]*\n(schema: flow-cost/v1\n.*?)```", text, re.S)
+if not m: sys.exit(1)
+open(sys.argv[2], "w", encoding="utf-8").write(m.group(1))
+PY
+setup_repo
+mkdir -p "$SB/.flow/attestations/cost"
+cp "$example_tmp" "$SB/.flow/attestations/cost/stage-05-contract.receipt"
+# Examples may identify another stage; matching their stage is the parser contract.
+example_stage="$(sed -n 's/^stage: //p' "$example_tmp" | head -1)"
+if [ -n "$example_stage" ]; then
+  (
+    . "$HERE/../skills/flow/runner/attestations.sh"
+    _att_cost_parse "$example_tmp" "$example_stage"
+  ) >/dev/null 2>&1
+  ck 0 $? "worked example parses"
+else ck present missing "worked example has stage"; fi
+rm -f "$example_tmp"; rm -rf "$SB"
 
 echo
 echo "RESULT: $pass passed, $fail failed"

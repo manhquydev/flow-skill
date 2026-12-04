@@ -114,7 +114,7 @@ grep -q 'flow-attestation/v1' "$RULES_SRC" && ck yes yes "rules file points at f
 grep -q 'verify-chain' "$RULES_SRC" && ck yes yes "rules file points at verify-chain" || ck yes no "rules file points at verify-chain"
 grep -q 'warning-only' "$RULES_SRC" && ck yes yes "rules file states warning-only next" || ck yes no "rules file states warning-only next"
 grep -q 'Both must agree' "$RULES_SRC" && ck no yes "rules file never copies Both must agree" || ck no no "rules file never copies Both must agree"
-grep -q 'flow-cost' "$RULES_SRC" && ck yes yes "rules file lists flow-cost/v1 (warn-only)" || ck yes no "rules file lists flow-cost/v1 (warn-only)"
+grep -q 'flow-cost' "$RULES_SRC" && grep -qiE 'warn(ing)?-only|never blocks' "$RULES_SRC" && ck yes yes "rules file lists flow-cost/v1 as warn-only" || ck yes no "rules file lists flow-cost/v1 (warn-only)"
 grep -q 'BLOCKED' "$RULES_SRC" && ck no yes "rules file states no BLOCKED verdict" || ck no no "rules file states no BLOCKED verdict"
 words="$(wc -w < "$RULES_SRC" | tr -d ' ')"
 [ "$words" -le 400 ] && ck yes yes "rules file under 400 words ($words)" || ck yes no "rules file under 400 words ($words)"

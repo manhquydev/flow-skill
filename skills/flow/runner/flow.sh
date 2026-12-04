@@ -1825,9 +1825,9 @@ cmd_next() {
   done
   lock_acquire next || return 1
   # v0.28: warning-only stage semantic receipt guidance (never hard-blocks next)
+  local _cur_stage _rp _st
+  _cur_stage="$(stage_name_at "$(current_stage_idx)" 2>/dev/null || true)"
   if _att_git_ok 2>/dev/null; then
-    local _cur_stage _rp _st
-    _cur_stage="$(stage_name_at "$(current_stage_idx)" 2>/dev/null || true)"
     if [ -n "$_cur_stage" ] && _att_is_stage "$_cur_stage" 2>/dev/null; then
       _rp="$(_att_receipt_path semantic_gate stage "$_cur_stage" 2>/dev/null || true)"
       if [ -n "$_rp" ]; then
@@ -1837,11 +1837,13 @@ cmd_next() {
           *) echo "WARNING: stage $_cur_stage semantic receipt is $_st (auto will require a current pass; see references/attestations.md)" ;;
         esac
       fi
-      # Cost receipt: warn-only accounting evidence, never a gate (see
-      # references/cost-receipts.md). Prints to stderr only when there is
-      # something to warn about; always returns 0.
-      _att_cost_warn "$_cur_stage" || true
     fi
+  fi
+  if [ -n "$_cur_stage" ] && _att_cost_is_stage "$_cur_stage" 2>/dev/null; then
+    _att_cost_warn "$_cur_stage" || true
+  fi
+  if [ -f "${FLOW_DIR}/00-inspect.md" ] && { ! inspect_gate_clean || [ "$_cur_stage" = "00-idea" ]; }; then
+    _att_cost_warn "00-inspect" || true
   fi
   local idx; idx="$(current_stage_idx)"
   if ! inspect_gate_clean; then
