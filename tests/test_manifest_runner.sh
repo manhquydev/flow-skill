@@ -5,7 +5,7 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 MANIFEST="$HERE/manifest.txt"
 # Runner fixtures must not inherit the CI shard running this test suite.
-unset FLOW_SUITE_SHARD
+unset FLOW_SUITE_SHARD FLOW_SUITE_PIN_SYNC_RELEASE
 pass=0; fail=0
 ck() { if [ "$1" = "$2" ]; then echo "  ok   [$3]"; pass=$((pass+1)); else echo "  FAIL [$3] expected=$1 got=$2"; fail=$((fail+1)); fi; }
 
@@ -209,6 +209,43 @@ IFS= read -r replacement < "$tmp/dropped"
 printf '%s\n' "$replacement" >> "$tmp/replaced"
 r=0; partition_complete "$tmp/replaced" || r=$?
 ck 1 "$r" "hollow partition: omission plus duplicate with unchanged count fails"
+
+echo "K) Windows CI opt-in pins only the release suite to shard 2"
+# A sorted round-robin oracle for the rest of the registry, independent of the runner.
+LC_ALL=C sort "$listed" > "$tmp/sorted"
+pinned="$tmp/pinned"
+: > "$pinned"
+for shard in 1 2 3; do
+  FLOW_SUITE_TEST_LOG="$tmp/executed"
+  : > "$FLOW_SUITE_TEST_LOG"
+  r=0
+  out="$(FLOW_SUITE_PIN_SYNC_RELEASE=1 FLOW_SUITE_SHARD="$shard/3" bash "$tmp/tests/run_all.sh" 2>&1)" || r=$?
+  ck 0 "$r" "pinned fixture shard $shard/3 succeeds"
+  LC_ALL=C sort "$FLOW_SUITE_TEST_LOG" > "$tmp/observed"
+  awk -v shard="$shard" '
+    $0 == "test_sync_release.sh" { if (shard == 2) print; next }
+    (NR-1)%3+1 == shard { print }
+  ' "$tmp/sorted" > "$tmp/wanted"
+  r=0; cmp -s "$tmp/wanted" "$tmp/observed" || r=$?
+  ck 0 "$r" "only release suite can change membership on shard $shard/3"
+  cat "$FLOW_SUITE_TEST_LOG" >> "$pinned"
+done
+r=0; partition_complete "$pinned" || r=$?
+ck 0 "$r" "pinned shards cover the manifest exactly once"
+for spec in 1/1 1/2 2/4; do
+  : > "$FLOW_SUITE_TEST_LOG"
+  r=0
+  out="$(FLOW_SUITE_PIN_SYNC_RELEASE=1 FLOW_SUITE_SHARD="$spec" bash "$tmp/tests/run_all.sh" 2>&1)" || r=$?
+  ck 1 "$r" "pin refuses shard $spec"
+  ck '' "$(cat "$FLOW_SUITE_TEST_LOG")" "pin refuses shard $spec before executing suites"
+done
+for pin in '' typo; do
+  : > "$FLOW_SUITE_TEST_LOG"
+  r=0
+  out="$(FLOW_SUITE_PIN_SYNC_RELEASE="$pin" FLOW_SUITE_SHARD=1/3 bash "$tmp/tests/run_all.sh" 2>&1)" || r=$?
+  ck 1 "$r" "pin refuses invalid value [$pin]"
+  ck '' "$(cat "$FLOW_SUITE_TEST_LOG")" "pin refuses invalid value [$pin] before executing suites"
+done
 rm -rf "$tmp"
 unset FLOW_SUITE_TEST_LOG
 
@@ -220,6 +257,52 @@ manifest_count="$(grep -cE '^test_' "$MANIFEST")"
 ck "$manifest_count" "$doc_count" "codebase-summary suite scripts count matches manifest ($manifest_count)"
 
 rm -f "$listed"
+
+echo "=== release consumer partition ==="
+release_suite="$HERE/test_sync_release.sh"
+tmp=$(mktemp -d)
+FLOW_RELEASE_TEST_GROUP=all bash "$release_suite" --list-consumers > "$tmp/all"
+printf '%s\n' sound release-crlf channel-drift release-exists release-auth release-forbidden release-http404 release-http500 release-network release-empty release-unexpected > "$tmp/original"
+cmp -s "$tmp/all" "$tmp/original"; ck 0 "$?" "original eleven scenario identities retained"
+(unset FLOW_RELEASE_TEST_GROUP; bash "$release_suite" --list-consumers) > "$tmp/default"
+cmp -s "$tmp/all" "$tmp/default"; ck 0 "$?" "unset selector defaults to all"
+FLOW_RELEASE_TEST_GROUP=all bash "$release_suite" --list-consumers unexpected > /dev/null 2>&1
+ck 2 "$?" "extra arguments fail closed"
+: > "$tmp/union"
+for group in consumer-1 consumer-2 consumer-3; do
+  FLOW_RELEASE_TEST_GROUP="$group" bash "$release_suite" --list-consumers > "$tmp/$group"
+  ck 0 "$?" "$group selector succeeds"
+  test -s "$tmp/$group"; ck 0 "$?" "$group is nonempty"
+  cat "$tmp/$group" >> "$tmp/union"
+done
+LC_ALL=C sort "$tmp/all" > "$tmp/expected"
+LC_ALL=C sort "$tmp/union" > "$tmp/actual"
+cmp -s "$tmp/expected" "$tmp/actual"; ck 0 "$?" "consumer partition union exactly equals all"
+ck 11 "$(wc -l < "$tmp/all" | tr -d ' ')" "all eleven existing scenarios retained"
+ck 11 "$(sort -u "$tmp/union" | wc -l | tr -d ' ')" "no duplicate consumer scenarios"
+FLOW_RELEASE_TEST_GROUP=core bash "$release_suite" --list-consumers > "$tmp/core"
+ck 0 "$?" "core selector succeeds"
+test ! -s "$tmp/core"; ck 0 "$?" "core does not duplicate consumer scenarios"
+for group in '' consumer-0 consumer-4 typo; do
+  FLOW_RELEASE_TEST_GROUP="$group" bash "$release_suite" --list-consumers > "$tmp/invalid" 2>&1
+  ck 2 "$?" "invalid release selector fails closed: [$group]"
+done
+# A foreign selector must not silently bypass consumer coverage in CI.
+python3 - "$HERE/../.github/workflows/ci.yml" <<'PYCI'
+import sys
+from pathlib import Path
+s = Path(sys.argv[1]).read_text()
+assert 'FLOW_RELEASE_TEST_GROUP=core bash tests/run_all.sh' in s
+block = s.split('  release-consumers:', 1)[1].split('  # V1 replaces', 1)[0]
+assert 'os: [ubuntu-latest, macos-latest, windows-latest]' in block
+assert 'group: [consumer-1, consumer-2, consumer-3]' in block
+assert 'FLOW_RELEASE_TEST_GROUP: ${{ matrix.group }}' in block
+assert 'run: bash tests/test_sync_release.sh' in block
+assert 'needs: [bash-suite, release-consumers,' in s
+assert 'if: always()' in s.split('  all-checks-passed:', 1)[1]
+PYCI
+ck 0 "$?" "all OS consumer groups and aggregate gate remain mandatory"
+rm -rf "$tmp"
 
 echo
 echo "RESULT: $pass passed, $fail failed"
