@@ -2189,7 +2189,7 @@ _verify_receipt_emit() { # $1 card, $2 cmd, $3 sha256, $4 exit_code -> append JS
 }
 
 _verify_run_with_timeout() { # seconds, output file, command; isolated process group and raw merged bytes
-  local timeout="$1" output="$2" command="$3" py="" sh_bin="" native_output="$2"
+  local timeout="$1" output="$2" command="$3" py="" sh_bin="" native_sh="" native_output="$2"
   command -v python3 >/dev/null 2>&1 && py=python3
   if [ -z "$py" ] && command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then py=python; fi
   if [ -z "$py" ] && command -v py >/dev/null 2>&1 && py -3 -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then py='py -3'; fi
@@ -2197,14 +2197,13 @@ _verify_run_with_timeout() { # seconds, output file, command; isolated process g
   sh_bin="$(command -v sh 2>/dev/null || true)"
   case "$(uname -s 2>/dev/null || true)" in
     MINGW*|MSYS*|CYGWIN*)
-      if [ -n "$sh_bin" ] && command -v cygpath >/dev/null 2>&1; then
-        native_sh="$(cygpath -w "$sh_bin" 2>/dev/null || true)"
-        [ -n "$native_sh" ] && sh_bin="$native_sh"
-      fi
-      if command -v cygpath >/dev/null 2>&1; then
-        native_output="$(cygpath -w "$output" 2>/dev/null || true)"
-        [ -n "$native_output" ] || native_output="$output"
-      fi
+      command -v cygpath >/dev/null 2>&1 || { echo "FAIL: verify-command requires cygpath on Windows-like shells" >&2; return 1; }
+      [ -n "$sh_bin" ] || { echo "FAIL: verify-command could not find sh on PATH" >&2; return 1; }
+      native_sh="$(cygpath -w "$sh_bin" 2>/dev/null)" || { echo "FAIL: verify-command could not convert sh path with cygpath" >&2; return 1; }
+      [ -n "$native_sh" ] || { echo "FAIL: verify-command cygpath returned an empty sh path" >&2; return 1; }
+      native_output="$(cygpath -w "$output" 2>/dev/null)" || { echo "FAIL: verify-command could not convert output path with cygpath" >&2; return 1; }
+      [ -n "$native_output" ] || { echo "FAIL: verify-command cygpath returned an empty output path" >&2; return 1; }
+      sh_bin="$native_sh"
       ;;
   esac
   $py -c 'import os,sys,signal,subprocess
