@@ -2199,16 +2199,16 @@ _verify_run_with_timeout() { # seconds, output file, command; isolated process g
   command -v python3 >/dev/null 2>&1 && py=python3
   if [ -z "$py" ] && command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then py=python; fi
   if [ -z "$py" ] && command -v py >/dev/null 2>&1 && py -3 -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then py='py -3'; fi
-  [ -n "$py" ] || { echo "FAIL: verify-command requires Python 3 for safe timeout cleanup" >&2; return 1; }
+  [ -n "$py" ] || { echo "FAIL: verify-command requires Python 3 for safe timeout cleanup" >&2; return 125; }
   sh_bin="$(command -v sh 2>/dev/null || true)"
   case "$(uname -s 2>/dev/null || true)" in
     MINGW*|MSYS*|CYGWIN*)
-      command -v cygpath >/dev/null 2>&1 || { echo "FAIL: verify-command requires cygpath on Windows-like shells" >&2; return 1; }
-      [ -n "$sh_bin" ] || { echo "FAIL: verify-command could not find sh on PATH" >&2; return 1; }
-      native_sh="$(cygpath -w "$sh_bin" 2>/dev/null)" || { echo "FAIL: verify-command could not convert sh path with cygpath" >&2; return 1; }
-      [ -n "$native_sh" ] || { echo "FAIL: verify-command cygpath returned an empty sh path" >&2; return 1; }
-      native_output="$(cygpath -w "$output" 2>/dev/null)" || { echo "FAIL: verify-command could not convert output path with cygpath" >&2; return 1; }
-      [ -n "$native_output" ] || { echo "FAIL: verify-command cygpath returned an empty output path" >&2; return 1; }
+      command -v cygpath >/dev/null 2>&1 || { echo "FAIL: verify-command requires cygpath on Windows-like shells" >&2; return 125; }
+      [ -n "$sh_bin" ] || { echo "FAIL: verify-command could not find sh on PATH" >&2; return 125; }
+      native_sh="$(cygpath -w "$sh_bin" 2>/dev/null)" || { echo "FAIL: verify-command could not convert sh path with cygpath" >&2; return 125; }
+      [ -n "$native_sh" ] || { echo "FAIL: verify-command cygpath returned an empty sh path" >&2; return 125; }
+      native_output="$(cygpath -w "$output" 2>/dev/null)" || { echo "FAIL: verify-command could not convert output path with cygpath" >&2; return 125; }
+      [ -n "$native_output" ] || { echo "FAIL: verify-command cygpath returned an empty output path" >&2; return 125; }
       sh_bin="$native_sh"
       ;;
   esac
@@ -2217,18 +2217,54 @@ import shutil
 seconds=int(sys.argv[1]); out=sys.argv[2]; cmd=sys.argv[3]; sh_bin=sys.argv[4]
 if not sh_bin: sh_bin=shutil.which("sh") or ""
 if not sh_bin:
-    sys.stderr.write("FAIL: verify-command requires a runnable sh executable; sh was not found on PATH\n"); raise SystemExit(1)
+    sys.stderr.write("FAIL: verify-command requires a runnable sh executable; sh was not found on PATH\n"); raise SystemExit(125)
 with open(out,"wb") as f:
     kw={"stdout":f,"stderr":subprocess.STDOUT}
     if os.name == "nt": kw["creationflags"]=subprocess.CREATE_NEW_PROCESS_GROUP
     else: kw["start_new_session"]=True
     try: p=subprocess.Popen([sh_bin,"-c",cmd],**kw)
     except FileNotFoundError:
-        sys.stderr.write("FAIL: verify-command could not start sh executable: %s\n" % sh_bin); raise SystemExit(1)
+        sys.stderr.write("FAIL: verify-command could not start sh executable: %s\n" % sh_bin); raise SystemExit(125)
     except OSError as exc:
-        sys.stderr.write("FAIL: verify-command could not start sh executable %s: %s\n" % (sh_bin,exc)); raise SystemExit(1)
+        sys.stderr.write("FAIL: verify-command could not start sh executable %s: %s\n" % (sh_bin,exc)); raise SystemExit(125)
+    job=None; job_api=None
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            class BASIC_LIMIT(ctypes.Structure):
+                _fields_=[("PerProcessUserTimeLimit",ctypes.c_longlong),("PerJobUserTimeLimit",ctypes.c_longlong),("LimitFlags",wintypes.DWORD),("MinimumWorkingSetSize",ctypes.c_size_t),("MaximumWorkingSetSize",ctypes.c_size_t),("ActiveProcessLimit",wintypes.DWORD),("Affinity",ctypes.c_size_t),("PriorityClass",wintypes.DWORD),("SchedulingClass",wintypes.DWORD)]
+            class IO_COUNTERS(ctypes.Structure):
+                _fields_=[("ReadOperationCount",ctypes.c_ulonglong),("WriteOperationCount",ctypes.c_ulonglong),("OtherOperationCount",ctypes.c_ulonglong),("ReadTransferCount",ctypes.c_ulonglong),("WriteTransferCount",ctypes.c_ulonglong),("OtherTransferCount",ctypes.c_ulonglong)]
+            class EXTENDED_LIMIT(ctypes.Structure):
+                _fields_=[("BasicLimitInformation",BASIC_LIMIT),("IoInfo",IO_COUNTERS),("ProcessMemoryLimit",ctypes.c_size_t),("JobMemoryLimit",ctypes.c_size_t),("PeakProcessMemoryUsed",ctypes.c_size_t),("PeakJobMemoryUsed",ctypes.c_size_t)]
+            k=ctypes.windll.kernel32
+            k.CreateJobObjectW.argtypes=[ctypes.c_void_p,wintypes.LPCWSTR]; k.CreateJobObjectW.restype=wintypes.HANDLE
+            k.SetInformationJobObject.argtypes=[wintypes.HANDLE,wintypes.INT,ctypes.c_void_p,wintypes.DWORD]; k.SetInformationJobObject.restype=wintypes.BOOL
+            k.AssignProcessToJobObject.argtypes=[wintypes.HANDLE,wintypes.HANDLE]; k.AssignProcessToJobObject.restype=wintypes.BOOL
+            k.TerminateJobObject.argtypes=[wintypes.HANDLE,wintypes.UINT]; k.TerminateJobObject.restype=wintypes.BOOL
+            k.CloseHandle.argtypes=[wintypes.HANDLE]; k.CloseHandle.restype=wintypes.BOOL
+            job=k.CreateJobObjectW(None,None)
+            if not job: raise ctypes.WinError()
+            limits=EXTENDED_LIMIT(); limits.BasicLimitInformation.LimitFlags=0x2000
+            if not k.SetInformationJobObject(job,9,ctypes.byref(limits),ctypes.sizeof(limits)): raise ctypes.WinError()
+            if not k.AssignProcessToJobObject(job,wintypes.HANDLE(int(p._handle))): raise ctypes.WinError()
+            job_api=k
+        except Exception as exc:
+            sys.stderr.write("FAIL: verify-command could not create or assign Windows Job Object (pid %s): %s; falling back to taskkill\n" % (p.pid,exc))
+            if job and job_api: job_api.CloseHandle(job)
+            job=None; job_api=None
     def kill_tree():
         if os.name == "nt":
+            if job and job_api:
+                try:
+                    if job_api.TerminateJobObject(job,124):
+                        job_api.CloseHandle(job); p.wait(); return
+                    sys.stderr.write("FAIL: verify-command could not terminate Windows Job Object (pid %s); falling back to taskkill\n" % p.pid)
+                except Exception as exc:
+                    sys.stderr.write("FAIL: verify-command could not terminate Windows Job Object (pid %s): %s; falling back to taskkill\n" % (p.pid,exc))
+                try: job_api.CloseHandle(job)
+                except Exception: pass
             try: tk=subprocess.run(["taskkill","/T","/F","/PID",str(p.pid)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             except OSError as exc:
                 if p.poll() is None: sys.stderr.write("FAIL: verify-command could not terminate Windows process tree (pid %s): %s\n" % (p.pid,exc))
@@ -2247,7 +2283,10 @@ with open(out,"wb") as f:
     class Cancelled(Exception): pass
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, lambda signum, frame: (_ for _ in ()).throw(Cancelled()))
-    try: raise SystemExit(p.wait(timeout=seconds))
+    try:
+        result=p.wait(timeout=seconds)
+        if job and job_api: job_api.CloseHandle(job)
+        raise SystemExit(result)
     except Cancelled:
         kill_tree(); raise SystemExit(143)
     except KeyboardInterrupt:
@@ -2277,6 +2316,10 @@ _verify_command_gate() { # $1 card id, $2 card file -> 0 pass / 1 fail
   tf="$(mktemp 2>/dev/null || echo "${TMPDIR:-/tmp}/.flow_vcmd_${$}_$RANDOM")"
   ( cd "$ROOT" && _verify_run_with_timeout "$timeout" "$tf" "$vc" )
   rc=$?
+  if [ "$rc" -eq 125 ]; then
+    rm -f "$tf" 2>/dev/null
+    return 1
+  fi
   if command -v sha256sum >/dev/null 2>&1; then
     sha="$(sha256sum "$tf" 2>/dev/null | awk '{print $1}')"
   elif command -v shasum >/dev/null 2>&1; then

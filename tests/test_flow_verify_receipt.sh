@@ -17,6 +17,12 @@ for candidate in python3 python; do
     break
   fi
 done
+if [ -z "$PY" ] && command -v py >/dev/null 2>&1 && py -3 -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
+  PY='py -3'
+fi
+py_run() {
+  if [ "$PY" = "py -3" ]; then py -3 "$@"; else "$PY" "$@"; fi
+}
 py_path() {
   case "$(uname -s 2>/dev/null || true)" in
     MINGW*|MSYS*|CYGWIN*)
@@ -61,7 +67,7 @@ has "$ev" '"exit_code":0' "event carries exit_code 0"
 sha="$(printf '%s' "$ev" | sed -nE 's/.*"sha256":"([0-9a-f]{64})".*/\1/p')"
 expected_sha="$(printf 'verify-out hello\n' | sha256sum 2>/dev/null | awk '{print $1}')"
 [ -n "$expected_sha" ] || expected_sha="$(printf 'verify-out hello\n' | shasum -a 256 2>/dev/null | awk '{print $1}')"
-[ -n "$expected_sha" ] || expected_sha="$(printf 'verify-out hello\n' | "$PY" -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
+[ -n "$expected_sha" ] || expected_sha="$(printf 'verify-out hello\n' | py_run -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
 ck "$expected_sha" "$sha" "sha256 matches exact output digest (including trailing newline)"
 st="$(sed -n 's/^status: *//p' "$SB/cards/C-001.md" | tr -d '[:space:]')"
 ck done "$st" "status flipped to done"
@@ -92,12 +98,12 @@ ck done "$st" "status flipped to done (control)"
 rm -rf "$SB"
 
 echo "D) harness rollup: verify-receipt JSONL lands in verify_receipt table"
-if [ -n "$PY" ] && "$PY" --version >/dev/null 2>&1; then
+if [ -n "$PY" ] && py_run --version >/dev/null 2>&1; then
   mkcard 'printf receipt-rollup'
   bash "$RUN" card done C-001 >/dev/null 2>&1
-  FLOW_PROJECT_ROOT="$(py_path "$SB")" "$PY" "$PY_HARNESS" init >/dev/null 2>&1
-  FLOW_PROJECT_ROOT="$(py_path "$SB")" "$PY" "$PY_HARNESS" rollup >/dev/null 2>&1
-  q="$("$PY" -c '
+  FLOW_PROJECT_ROOT="$(py_path "$SB")" py_run "$PY_HARNESS" init >/dev/null 2>&1
+  FLOW_PROJECT_ROOT="$(py_path "$SB")" py_run "$PY_HARNESS" rollup >/dev/null 2>&1
+  q="$(py_run -c '
 import os, sqlite3, sys
 db = os.path.join(os.environ["FLOW_PROJECT_ROOT"], ".flow", "harness.db")
 con = sqlite3.connect(db)
@@ -168,29 +174,29 @@ ck 1 "$cnt" "verify-command executed exactly once (not twice)"
 rm -rf "$SB"
 
 echo "I) harness prune resets verify_receipt table rows for pruned sink"
-if [ -n "$PY" ] && "$PY" --version >/dev/null 2>&1; then
+if [ -n "$PY" ] && py_run --version >/dev/null 2>&1; then
   mkcard 'printf prune-test'
   bash "$RUN" card done C-001 >/dev/null 2>&1
   tmpf="$(mktemp)"; cp "$SB/.flow/events.jsonl" "$tmpf"; cat "$tmpf" >> "$SB/.flow/events.jsonl"; rm -f "$tmpf"
-  FLOW_PROJECT_ROOT="$(py_path "$SB")" "$PY" "$PY_HARNESS" init >/dev/null 2>&1
-  FLOW_PROJECT_ROOT="$(py_path "$SB")" "$PY" "$PY_HARNESS" rollup >/dev/null 2>&1
-  q1="$("$PY" -c '
+  FLOW_PROJECT_ROOT="$(py_path "$SB")" py_run "$PY_HARNESS" init >/dev/null 2>&1
+  FLOW_PROJECT_ROOT="$(py_path "$SB")" py_run "$PY_HARNESS" rollup >/dev/null 2>&1
+  q1="$(py_run -c '
 import os, sqlite3
 db = os.path.join(os.environ["FLOW_PROJECT_ROOT"], ".flow", "harness.db")
 con = sqlite3.connect(db)
 print(len(con.execute("SELECT line_no FROM verify_receipt").fetchall()))
 ' 2>/dev/null)"
   ck 2 "$q1" "verify_receipt has 2 rows before prune"
-  FLOW_PROJECT_ROOT="$(py_path "$SB")" "$PY" "$PY_HARNESS" prune --keep 2 >/dev/null 2>&1
-  q2="$("$PY" -c '
+  FLOW_PROJECT_ROOT="$(py_path "$SB")" py_run "$PY_HARNESS" prune --keep 2 >/dev/null 2>&1
+  q2="$(py_run -c '
 import os, sqlite3
 db = os.path.join(os.environ["FLOW_PROJECT_ROOT"], ".flow", "harness.db")
 con = sqlite3.connect(db)
 print(len(con.execute("SELECT line_no FROM verify_receipt").fetchall()))
 ' 2>/dev/null)"
   ck 0 "$q2" "verify_receipt reset to 0 rows after prune"
-  FLOW_PROJECT_ROOT="$(py_path "$SB")" "$PY" "$PY_HARNESS" rollup >/dev/null 2>&1
-  q3="$("$PY" -c '
+  FLOW_PROJECT_ROOT="$(py_path "$SB")" py_run "$PY_HARNESS" rollup >/dev/null 2>&1
+  q3="$(py_run -c '
 import os, sqlite3
 db = os.path.join(os.environ["FLOW_PROJECT_ROOT"], ".flow", "harness.db")
 con = sqlite3.connect(db)
@@ -203,7 +209,7 @@ fi
 
 echo "J) unapproved and tampered verify-command fail closed"
 mkcard ''
-"$PY" - "$(py_path "$SB/cards/C-001.md")" <<'PY'
+py_run - "$(py_path "$SB/cards/C-001.md")" <<'PY'
 import sys
 p=sys.argv[1]
 s=open(p).read().replace('status: todo\n','status: todo\nverify-command: printf \'ran\\n\' > marker.txt\n',1)
@@ -218,7 +224,7 @@ ck 1 "$rc" "unapproved check rejected"
 has "$out" "allowlist" "unapproved check names allowlist"
 st="$(sed -n 's/^status: *//p' "$SB/cards/C-001.md" | tr -d '[:space:]')"; ck todo "$st" "unapproved card stays todo"
 mkdir -p "$SB/.flow"; printf 'C-001\t%s\n' "printf 'ran\\n' > marker.txt" > "$SB/.flow/verify-allowlist"
-"$PY" - "$(py_path "$SB/cards/C-001.md")" <<'PY'
+py_run - "$(py_path "$SB/cards/C-001.md")" <<'PY'
 import sys
 p=sys.argv[1]; s=open(p).read().replace("printf 'ran\\n' > marker.txt", "printf 'tampered\\n' > tamper.txt"); open(p,'w').write(s)
 PY
@@ -229,7 +235,7 @@ st="$(sed -n 's/^status: *//p' "$SB/cards/C-001.md" | tr -d '[:space:]')"; ck to
 rm -rf "$SB"
 
 echo "K) timeout kills command process tree"
-mkcard "sh -c 'sleep 2; printf leaked > leaked.txt' & echo \$! > gpid.txt; wait"
+mkcard "sh -c 'sleep 5; printf leaked > leaked.txt' & echo \$! > gpid.txt; wait"
 out="$(FLOW_VERIFY_TIMEOUT=1 bash "$RUN" card done C-001 2>&1)"; rc=$?
 ck 1 "$rc" "timed-out command fails"
 has "$out" "exited 124" "timeout diagnostic uses 124"
@@ -239,7 +245,7 @@ case "$(uname -s 2>/dev/null || true)" in
   MINGW*|MSYS*|CYGWIN*) ;;
   *) gpid="$(cat "$SB/gpid.txt")"; if ! kill -0 "$gpid" 2>/dev/null; then ck 0 0 "grandchild process dead"; else ck 0 1 "grandchild process dead"; kill "$gpid" 2>/dev/null || true; fi ;;
 esac
-sleep 3.2
+sleep 4.5
 [ ! -e "$SB/leaked.txt" ] && ck 0 0 "timed-out child cannot write later" || ck 0 1 "timed-out child cannot write later"
 rm -rf "$SB"
 
@@ -263,25 +269,25 @@ DB_PASS=\"super secret value\"
 "
 mkcard "printf 'Authorization: Bearer leak-token-987654321\\nDB_PASS=\"super secret value\"\\n'; exit 3"
 out="$(bash "$RUN" card done C-001 2>&1)"; rc=$?; ck 1 "$rc" "secret-output failure rejected"; has "$out" '[REDACTED' "diagnostic secrets redacted"; no "$out" 'leak-token-987654321' "bearer absent from diagnostic"; no "$out" 'super secret value' "password absent from diagnostic"
-ev="$(grep 'verify-receipt' "$SB/.flow/events.jsonl" | tail -1)"; expected_sha="$(printf '%s' "$raw" | sha256sum 2>/dev/null | awk '{print $1}')"; [ -n "$expected_sha" ] || expected_sha="$(printf '%s' "$raw" | shasum -a 256 2>/dev/null | awk '{print $1}')"; [ -n "$expected_sha" ] || expected_sha="$(printf '%s' "$raw" | "$PY" -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"; has "$ev" "\"sha256\":\"$expected_sha\"" "receipt hashes raw unredacted bytes"
+ev="$(grep 'verify-receipt' "$SB/.flow/events.jsonl" | tail -1)"; expected_sha="$(printf '%s' "$raw" | sha256sum 2>/dev/null | awk '{print $1}')"; [ -n "$expected_sha" ] || expected_sha="$(printf '%s' "$raw" | shasum -a 256 2>/dev/null | awk '{print $1}')"; [ -n "$expected_sha" ] || expected_sha="$(printf '%s' "$raw" | py_run -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"; has "$ev" "\"sha256\":\"$expected_sha\"" "receipt hashes raw unredacted bytes"
 rm -rf "$SB"
 
 echo "M) telemetry opt-outs affect logging only"
 for opt in FLOW_LOG_DISABLE DO_NOT_TRACK; do
   mkcard ''
-  "$PY" - "$(py_path "$SB/cards/C-001.md")" <<'PY'
+  py_run - "$(py_path "$SB/cards/C-001.md")" <<'PY'
 import sys
 p=sys.argv[1]; s=open(p).read().replace('status: todo\n','status: todo\nverify-command: echo unapproved\n',1); open(p,'w').write(s)
 PY
   out="$(env "$opt=1" bash "$RUN" card done C-001 2>&1)"; rc=$?; ck 1 "$rc" "$opt unapproved still fails"; [ ! -e "$SB/unapproved" ] && ck 0 0 "$opt command not run" || ck 0 1 "$opt command not run"
   mkdir -p "$SB/.flow"
   printf 'C-001\techo unapproved\nC-001\tprintf fail; exit 3\nC-001\techo ran > ran.txt\n' > "$SB/.flow/verify-allowlist"
-  "$PY" - "$(py_path "$SB/cards/C-001.md")" <<'PY'
+  py_run - "$(py_path "$SB/cards/C-001.md")" <<'PY'
 import sys
 p=sys.argv[1]; s=open(p).read().replace('echo unapproved','printf fail; exit 3'); open(p,'w').write(s)
 PY
   out="$(env "$opt=1" bash "$RUN" card done C-001 2>&1)"; rc=$?; ck 1 "$rc" "$opt failing approved still fails"
-  "$PY" - "$(py_path "$SB/cards/C-001.md")" <<'PY'
+  py_run - "$(py_path "$SB/cards/C-001.md")" <<'PY'
 import sys
 p=sys.argv[1]; s=open(p).read().replace('printf fail; exit 3','echo ran > ran.txt'); open(p,'w').write(s)
 PY
@@ -289,39 +295,44 @@ PY
 done
 
 echo "N) non-canonical harness source prune resets sink and cursor"
-if [ -n "$PY" ] && "$PY" --version >/dev/null 2>&1; then
+if [ -n "$PY" ] && py_run --version >/dev/null 2>&1; then
   mkcard 'printf noncanonical'
   bash "$RUN" card done C-001 >/dev/null 2>&1
   grep 'verify-receipt' "$SB/.flow/events.jsonl" > "$SB/.flow/receipts.tmp"
   cat "$SB/.flow/receipts.tmp" "$SB/.flow/receipts.tmp" > "$SB/.flow/events.jsonl"
   rm -f "$SB/.flow/receipts.tmp"
-  FLOW_PROJECT_ROOT="$(py_path "$SB")" "$PY" "$PY_HARNESS" init >/dev/null 2>&1
-  FLOW_PROJECT_ROOT="$(py_path "$SB")" "$PY" "$PY_HARNESS" rollup --src "$(py_path "$SB/.flow/../.flow/events.jsonl")" >/dev/null 2>&1
+  FLOW_PROJECT_ROOT="$(py_path "$SB")" py_run "$PY_HARNESS" init >/dev/null 2>&1
+  FLOW_PROJECT_ROOT="$(py_path "$SB")" py_run "$PY_HARNESS" rollup --src "$(py_path "$SB/.flow/../.flow/events.jsonl")" >/dev/null 2>&1
   db="$SB/.flow/harness.db"
-  q="$($PY -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("select count(*) from verify_receipt").fetchone()[0])' "$(py_path "$db")")"; ck 2 "$q" "non-canonical rollup inserted duplicate receipts"
-  FLOW_PROJECT_ROOT="$(py_path "$SB")" "$PY" "$PY_HARNESS" prune --keep 1 >/dev/null 2>&1
-  q="$($PY -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("select count(*) from verify_receipt").fetchone()[0], c.execute("select count(*) from rollup_cursor").fetchone()[0])' "$(py_path "$db")")"; ck '0 0' "$q" "prune clears receipt and cursor rows"
-  FLOW_PROJECT_ROOT="$(py_path "$SB")" "$PY" "$PY_HARNESS" rollup >/dev/null 2>&1
-  q="$($PY -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("select count(*) from verify_receipt").fetchone()[0])' "$(py_path "$db")")"; ck 1 "$q" "rollup repopulates after reset"
+  q="$(py_run -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("select count(*) from verify_receipt").fetchone()[0])' "$(py_path "$db")")"; ck 2 "$q" "non-canonical rollup inserted duplicate receipts"
+  FLOW_PROJECT_ROOT="$(py_path "$SB")" py_run "$PY_HARNESS" prune --keep 1 >/dev/null 2>&1
+  q="$(py_run -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("select count(*) from verify_receipt").fetchone()[0], c.execute("select count(*) from rollup_cursor").fetchone()[0])' "$(py_path "$db")")"; ck '0 0' "$q" "prune clears receipt and cursor rows"
+  FLOW_PROJECT_ROOT="$(py_path "$SB")" py_run "$PY_HARNESS" rollup >/dev/null 2>&1
+  q="$(py_run -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("select count(*) from verify_receipt").fetchone()[0])' "$(py_path "$db")")"; ck 1 "$q" "rollup repopulates after reset"
   # A literal underscore in the pruned source must not wildcard-delete a sibling source.
-  p_a="$SB/.flow/p_a/events.jsonl"; pXa="$SB/.flow/pXa/events.jsonl"
-  mkdir -p "$(dirname "$p_a")" "$(dirname "$pXa")"
-  printf 'one\ntwo\n' > "$p_a"; printf 'sibling\n' > "$pXa"
-  "$PY" - "$db" "$p_a" "$pXa" <<'PYSQL'
+  p_a="$SB/p_a"; pXa="$SB/pXa"
+  mkdir -p "$p_a/.flow" "$pXa/.flow"
+  printf 'one\ntwo\n' > "$p_a/.flow/events.jsonl"
+  FLOW_PROJECT_ROOT="$(py_path "$p_a")" py_run "$PY_HARNESS" init >/dev/null 2>&1
+  py_run - "$(py_path "$p_a/.flow/harness.db")" "$(py_path "$p_a/.flow/events.jsonl")" "$(py_path "$pXa/.flow/events.jsonl")" <<'PYSQL'
 import sqlite3,sys
 c=sqlite3.connect(sys.argv[1])
 for table in ('usage_event','verify_receipt','rollup_cursor'):
     if table == 'verify_receipt':
+        c.execute("INSERT INTO verify_receipt(src,line_no,card,cmd,sha256,exit_code) VALUES(?,1,'C-X','x','x',0)",(sys.argv[2]+'#tag',))
         c.execute("INSERT INTO verify_receipt(src,line_no,card,cmd,sha256,exit_code) VALUES(?,1,'C-X','x','x',0)",(sys.argv[3]+'#tag',))
     elif table == 'usage_event':
+        c.execute("INSERT INTO usage_event(src,line_no) VALUES(?,1)",(sys.argv[2]+'#tag',))
         c.execute("INSERT INTO usage_event(src,line_no) VALUES(?,1)",(sys.argv[3]+'#tag',))
     else:
+        c.execute("INSERT INTO rollup_cursor(src,last_line) VALUES(?,1)",(sys.argv[2]+'#tag',))
         c.execute("INSERT INTO rollup_cursor(src,last_line) VALUES(?,1)",(sys.argv[3]+'#tag',))
 c.commit()
 PYSQL
-  FLOW_PROJECT_ROOT="$(py_path "$SB")" "$PY" "$PY_HARNESS" prune --src "$(py_path "$p_a")" --keep 1 >/dev/null 2>&1
-  q="$($PY -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("select count(*) from verify_receipt where src like ?",(sys.argv[2]+"#%",)).fetchone()[0])' "$(py_path "$db")" "$pXa")"; ck 1 "$q" "prune preserves underscore sibling verify_receipt rows"
-  q="$($PY -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("select count(*) from usage_event where src like ?",(sys.argv[2]+"#%",)).fetchone()[0], c.execute("select count(*) from rollup_cursor where src like ?",(sys.argv[2]+"#%",)).fetchone()[0])' "$(py_path "$db")" "$pXa")"; ck '1 1' "$q" "prune preserves underscore sibling usage_event and rollup_cursor rows"
+  out="$(FLOW_PROJECT_ROOT="$(py_path "$p_a")" py_run "$PY_HARNESS" prune --keep 1 2>&1)"; rc=$?; ck 0 "$rc" "prune CLI succeeds without unsupported --src"
+  db="$p_a/.flow/harness.db"
+  q="$(py_run -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); p=sys.argv[2]; print(*(c.execute("select count(*) from "+t+" where substr(src,1,length(?))=?",(p+"#",p+"#")).fetchone()[0] for t in ("verify_receipt","usage_event","rollup_cursor")))' "$(py_path "$db")" "$(py_path "$p_a/.flow/events.jsonl")")"; ck '0 0 0' "$q" "prune deletes p_a rows in all three tables"
+  q="$(py_run -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); p=sys.argv[2]; print(*(c.execute("select count(*) from "+t+" where substr(src,1,length(?))=?",(p+"#",p+"#")).fetchone()[0] for t in ("verify_receipt","usage_event","rollup_cursor")))' "$(py_path "$db")" "$(py_path "$pXa/.flow/events.jsonl")")"; ck '1 1 1' "$q" "prune preserves pXa sibling rows in all three tables"
   rm -rf "$SB"
 fi
 
