@@ -2230,8 +2230,14 @@ with open(out,"wb") as f:
     try: raise SystemExit(p.wait(timeout=seconds))
     except subprocess.TimeoutExpired:
         if os.name == "nt":
-            subprocess.run(["taskkill","/T","/F","/PID",str(p.pid)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-            if p.poll() is None: p.kill()
+            try: tk=subprocess.run(["taskkill","/T","/F","/PID",str(p.pid)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            except OSError as exc:
+                sys.stderr.write("FAIL: verify-command timeout could not terminate Windows process tree (pid %s): %s\n" % (p.pid,exc))
+                if p.poll() is None: p.kill()
+            else:
+                if tk.returncode != 0 and p.poll() is None:
+                    sys.stderr.write("FAIL: verify-command timeout taskkill exited %s for Windows process tree (pid %s)\n" % (tk.returncode,p.pid))
+                    p.kill()
         else:
             try: os.killpg(p.pid,signal.SIGTERM)
             except ProcessLookupError: pass
