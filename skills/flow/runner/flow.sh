@@ -2227,25 +2227,33 @@ with open(out,"wb") as f:
         sys.stderr.write("FAIL: verify-command could not start sh executable: %s\n" % sh_bin); raise SystemExit(1)
     except OSError as exc:
         sys.stderr.write("FAIL: verify-command could not start sh executable %s: %s\n" % (sh_bin,exc)); raise SystemExit(1)
-    try: raise SystemExit(p.wait(timeout=seconds))
-    except subprocess.TimeoutExpired:
+    def kill_tree():
         if os.name == "nt":
             try: tk=subprocess.run(["taskkill","/T","/F","/PID",str(p.pid)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             except OSError as exc:
-                sys.stderr.write("FAIL: verify-command timeout could not terminate Windows process tree (pid %s): %s\n" % (p.pid,exc))
-                if p.poll() is None: p.kill()
+                if p.poll() is None: sys.stderr.write("FAIL: verify-command could not terminate Windows process tree (pid %s): %s\n" % (p.pid,exc))
             else:
-                if tk.returncode != 0 and p.poll() is None:
-                    sys.stderr.write("FAIL: verify-command timeout taskkill exited %s for Windows process tree (pid %s)\n" % (tk.returncode,p.pid))
-                    p.kill()
+                if tk.returncode != 0 and p.poll() is None: sys.stderr.write("FAIL: verify-command taskkill exited %s for Windows process tree (pid %s)\n" % (tk.returncode,p.pid))
+            if p.poll() is None: p.kill()
+            p.wait()
         else:
             try: os.killpg(p.pid,signal.SIGTERM)
             except ProcessLookupError: pass
             try: p.wait(timeout=0.75)
-            except subprocess.TimeoutExpired:
-                try: os.killpg(p.pid,signal.SIGKILL)
-                except ProcessLookupError: pass
-        p.wait(); raise SystemExit(124)' "$timeout" "$native_output" "$command" "$sh_bin"
+            except subprocess.TimeoutExpired: pass
+            try: os.killpg(p.pid,signal.SIGKILL)
+            except ProcessLookupError: pass
+            p.wait()
+    class Cancelled(Exception): pass
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, lambda signum, frame: (_ for _ in ()).throw(Cancelled()))
+    try: raise SystemExit(p.wait(timeout=seconds))
+    except Cancelled:
+        kill_tree(); raise SystemExit(143)
+    except KeyboardInterrupt:
+        kill_tree(); raise SystemExit(130)
+    except subprocess.TimeoutExpired:
+        kill_tree(); raise SystemExit(124)' "$timeout" "$native_output" "$command" "$sh_bin"
 }
 
 _verify_command_gate() { # $1 card id, $2 card file -> 0 pass / 1 fail

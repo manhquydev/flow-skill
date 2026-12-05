@@ -28,7 +28,7 @@ print("kind" in cols("tool"), "accessed_count" in cols("decision"),
 EOF
 )"
 has "$FRESH" "True True True" "tool.kind + accessed_count + usage_event all present"
-has "$FRESH" "5, 9, 10, 11, 12, 14" "tool-extensions(5) + re-homed flow migrations(9-12) + graph band(14) applied"
+has "$FRESH" "5, 9, 10, 11, 12, 14, 15" "tool-extensions(5) + re-homed flow migrations(9-12) + graph band(14) applied"
 rm -rf "$SB"
 
 echo "B) legacy DB (old v5=accessed-count) upgrades cleanly + idempotent"
@@ -80,7 +80,7 @@ EOF
 )"
 has "$LEGOUT" "True 7 next mcp" "heal adds tool.kind, preserves accessed_count+usage, backfills mcp kind"
 has "$LEGOUT" "idem" "upgrade is idempotent across repeated init"
-has "$LEGOUT" "5, 6, 7, 8, 9, 10, 11, 12, 14" "schema_version normalized to 1-12 + graph band 14"
+has "$LEGOUT" "5, 6, 7, 8, 9, 10, 11, 12, 14, 15" "schema_version normalized to 1-12 + graph band 14"
 rm -rf "$SB"
 
 echo "B2) crash-at-v3 (tool exists, no kind, intervention not yet created) heals all gaps"
@@ -105,7 +105,7 @@ c.close()
 EOF
 )"
 has "$V3OUT" "True True" "v3-crash heal creates intervention table AND tool.kind (no skipped 004)"
-has "$V3OUT" "1, 2, 3, 4, 5, 9, 10, 11, 12, 14" "all versions applied, no gap at 4"
+has "$V3OUT" "1, 2, 3, 4, 5, 9, 10, 11, 12, 14, 15" "all versions applied, no gap at 4"
 rm -rf "$SB"
 
 echo "C) rust backend-compat guard"
@@ -225,18 +225,18 @@ assert c.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
 print('process interruption rolls back DDL and data; retry preserves pause')
 c.close()
 # Exercise actual migrate -> backup -> migration transaction under process death.
-migration = os.path.join(sys.argv[2], '015-interruption.sql')
+migration = os.path.join(sys.argv[2], '016-interruption.sql')
 with open(migration, 'w') as f:
     f.write("CREATE TABLE migration_interrupted (x INTEGER); "
             "INSERT INTO decision(id,title) VALUES ('retry','migration write'); "
-            "INSERT INTO schema_version(version) VALUES (15);")
+            "INSERT INTO schema_version(version) VALUES (16);")
 prior_backups = set(glob.glob(path + '.pre-migration-*.sqlite3'))
 c = _db.connect(db_path=path, auto_migrate=False)
 pre_crash = snapshot(c); c.close()
 code = '''import os,sys
 sys.path.insert(0,sys.argv[1]); import _db
 c=_db.connect(db_path=sys.argv[2],auto_migrate=False)
-_db._migrations=lambda:[(15,sys.argv[3])]
+_db._migrations=lambda:[(16,sys.argv[3])]
 def interrupt(sql):
     if 'INSERT' in sql and 'schema_version' in sql:
         os._exit(29)
@@ -257,8 +257,8 @@ c = _db.connect(db_path=path, auto_migrate=False)
 assert snapshot(c) == pre_crash
 original_migrations = _db._migrations
 try:
-    _db._migrations = lambda: [(15, migration)]
-    assert _db.migrate(c) == [15]
+    _db._migrations = lambda: [(16, migration)]
+    assert _db.migrate(c) == [16]
     assert _db.migrate(c) == []
 finally:
     _db._migrations = original_migrations

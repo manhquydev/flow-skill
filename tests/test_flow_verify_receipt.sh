@@ -242,6 +242,16 @@ sleep 3.2
 [ ! -e "$SB/leaked.txt" ] && ck 0 0 "timed-out child cannot write later" || ck 0 1 "timed-out child cannot write later"
 rm -rf "$SB"
 
+# A shell that exits on TERM must not leave a TERM-ignoring grandchild alive.
+echo "K2) timeout kills TERM-trapping grandchild after parent exits"
+mkcard "(trap '' TERM; sleep 5; printf late > leaked_term.txt) & wait"
+out="$(FLOW_VERIFY_TIMEOUT=1 bash "$RUN" card done C-001 2>&1)"; rc=$?
+ck 1 "$rc" "TERM-trapping timeout fails"
+has "$out" "exited 124" "TERM-trapping timeout reports 124"
+sleep 5.2
+[ ! -e "$SB/leaked_term.txt" ] && ck 0 0 "TERM-trapping grandchild cannot write later" || ck 0 1 "TERM-trapping grandchild cannot write later"
+rm -rf "$SB"
+
 echo "L) secrets redacted in command, diagnostics, raw digest preserved"
 mkcard "DB_PASS=\"alpha beta\" sh -c 'printf \"Bearer tok12345678\\n\"'"
 bash "$RUN" card done C-001 >/dev/null 2>&1
@@ -252,7 +262,7 @@ DB_PASS=\"super secret value\"
 "
 mkcard "printf 'Authorization: Bearer leak-token-987654321\\nDB_PASS=\"super secret value\"\\n'; exit 3"
 out="$(bash "$RUN" card done C-001 2>&1)"; rc=$?; ck 1 "$rc" "secret-output failure rejected"; has "$out" '[REDACTED' "diagnostic secrets redacted"; no "$out" 'leak-token-987654321' "bearer absent from diagnostic"; no "$out" 'super secret value' "password absent from diagnostic"
-ev="$(grep 'verify-receipt' "$SB/.flow/events.jsonl" | tail -1)"; expected_sha="$(printf '%s' "$raw" | sha256sum | awk '{print $1}')"; has "$ev" "\"sha256\":\"$expected_sha\"" "receipt hashes raw unredacted bytes"
+ev="$(grep 'verify-receipt' "$SB/.flow/events.jsonl" | tail -1)"; expected_sha="$(printf '%s' "$raw" | sha256sum 2>/dev/null | awk '{print $1}')"; [ -n "$expected_sha" ] || expected_sha="$(printf '%s' "$raw" | shasum -a 256 2>/dev/null | awk '{print $1}')"; [ -n "$expected_sha" ] || expected_sha="$(printf '%s' "$raw" | "$PY" -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"; has "$ev" "\"sha256\":\"$expected_sha\"" "receipt hashes raw unredacted bytes"
 rm -rf "$SB"
 
 echo "M) telemetry opt-outs affect logging only"
@@ -292,6 +302,24 @@ if [ -n "$PY" ] && "$PY" --version >/dev/null 2>&1; then
   q="$($PY -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("select count(*) from verify_receipt").fetchone()[0], c.execute("select count(*) from rollup_cursor").fetchone()[0])' "$(py_path "$db")")"; ck '0 0' "$q" "prune clears receipt and cursor rows"
   FLOW_PROJECT_ROOT="$(py_path "$SB")" "$PY" "$PY_HARNESS" rollup >/dev/null 2>&1
   q="$($PY -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("select count(*) from verify_receipt").fetchone()[0])' "$(py_path "$db")")"; ck 1 "$q" "rollup repopulates after reset"
+  # A literal underscore in the pruned source must not wildcard-delete a sibling source.
+  p_a="$SB/.flow/p_a/events.jsonl"; pXa="$SB/.flow/pXa/events.jsonl"
+  mkdir -p "$(dirname "$p_a")" "$(dirname "$pXa")"
+  printf 'one\ntwo\n' > "$p_a"; printf 'sibling\n' > "$pXa"
+  "$PY" - "$db" "$p_a" "$pXa" <<'PYSQL'
+import sqlite3,sys
+c=sqlite3.connect(sys.argv[1])
+for table in ('usage_event','verify_receipt','rollup_cursor'):
+    if table == 'verify_receipt':
+        c.execute("INSERT INTO verify_receipt(src,line_no,card,cmd,sha256,exit_code) VALUES(?,1,'C-X','x','x',0)",(sys.argv[3]+'#tag',))
+    elif table == 'usage_event':
+        c.execute("INSERT INTO usage_event(src,line_no) VALUES(?,1)",(sys.argv[3]+'#tag',))
+    else:
+        c.execute("INSERT INTO rollup_cursor(src,last_line) VALUES(?,1)",(sys.argv[3]+'#tag',))
+c.commit()
+PYSQL
+  FLOW_PROJECT_ROOT="$(py_path "$SB")" "$PY" "$PY_HARNESS" prune --src "$(py_path "$p_a")" --keep 1 >/dev/null 2>&1
+  q="$($PY -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("select count(*) from verify_receipt where src like ?",(sys.argv[2]+"#%",)).fetchone()[0])' "$(py_path "$db")" "$pXa")"; ck 1 "$q" "prune preserves underscore sibling verify_receipt rows"
   rm -rf "$SB"
 fi
 

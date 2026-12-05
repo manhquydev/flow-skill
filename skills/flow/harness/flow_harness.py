@@ -1258,9 +1258,11 @@ def cmd_prune(con, a):
         # "mirror rows for this sink are rebuilt from the kept lines", and orphaned keyed
         # rows would be unreachable forever after.
         canon = _canon_sink(src)
+        def _like_prefix(value):
+            return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "#%"
         for table in ("usage_event", "verify_receipt", "rollup_cursor"):
-            con.execute(f"DELETE FROM {table} WHERE src IN (?,?) OR src LIKE ? || '#%' OR src LIKE ? || '#%'",
-                        (src, canon, src, canon))
+            con.execute(f"DELETE FROM {table} WHERE src IN (?,?) OR src LIKE ? ESCAPE '\\' OR src LIKE ? ESCAPE '\\'",
+                        (src, canon, _like_prefix(src), _like_prefix(canon)))
         con.commit()
         print(json.dumps({"sink": src, "kept": len(kept), "dropped": len(lines) - len(kept)}))
     if getattr(a, "global_", False):
