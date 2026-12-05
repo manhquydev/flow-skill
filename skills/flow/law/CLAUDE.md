@@ -146,3 +146,7 @@ in parallel. The runner advises; the OPERATOR dispatches. Rules:
 - Editing `_templates/` or `flow.sh` during a project run.
 - Frontend code before the UI mock card is approved.
 - A models-only (or layer-only) card whose Independent test is empty or "unit tests pass".
+
+## Card verify-command
+
+Cards may declare `verify-command: <exact command>`; it runs only when `.flow/verify-allowlist` contains the matching `<card-id>`, a TAB character, and `<exact-command>`.

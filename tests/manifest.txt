@@ -79,6 +79,7 @@ test_manifest_runner.sh
 test_doc_budgets.sh
 test_flow_floor_guards.sh
 test_flow_four_point_compat.sh
+test_flow_verify_receipt.sh
 test_i18n_pairs.sh
 test_install_safe_update.sh
 test_flow_windows_lifecycle.sh

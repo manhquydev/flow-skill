@@ -25,7 +25,7 @@ rule text is enforceable by *a* judge," not "this build's self-review caught eve
 
 ## Fixtures and thresholds
 
-Nineteen shipped fixtures (`skills/flow/eval/fixtures/`, manifest `skills/flow/eval/manifest.tsv`):
+21 shipped fixtures (`skills/flow/eval/fixtures/`, manifest `skills/flow/eval/manifest.tsv`):
 sound/hollow pairs for Stage 00 (Brownfield Inspection — unchecked gate box vs observed-from-source evidence),
 Stage 01 (Research — fabricated quotes, vague "users"), Stage 02 (Scope — grade laundering, a real C quietly
 graded B), Stage 03 (PRD — numeric metric + pain table vs unquantified adjective 'fast' / feature with no pain),
@@ -80,10 +80,10 @@ pass**: `eval`, `eval --stage routing`, and `eval --stage converge` each print
 `semantic layer unmeasured on this host` and return 0. Live eval is not a merge gate
 (scorecard table above). Replay never counts toward the eval floor. When present, exactly one
 minimal probe call is made to confirm the CLI runs headless before any real judging starts; a
-probe failure means one billable call was made, then a clean skip. The artifact manifest is 19 rows; a full
-default batch judges all 19 manifest rows (00 / 01 / 02 / 03 / 05 / card) × N=3 = 57 judge calls
-+ the 1 probe = 58 calls. Unfiltered batches are `--report`-complete (`n_written` == `n_expected`
-== 19). Old 9-eval jsonl (05 FAIL-empty before increment) is not comparable.
+probe failure means one billable call was made, then a clean skip. The artifact manifest is 21 rows; a full
+default batch judges all 21 manifest rows (00 / 01 / 02 / 03 / 05 / card) × N=3 = 63 judge calls
++ the 1 probe = 64 calls. Unfiltered batches are `--report`-complete (`n_written` == `n_expected`
+== 21). Old 9-eval jsonl (05 FAIL-empty before increment) is not comparable.
 
 **Measured real cost — historical** (this machine, 2026-07-10, 22-call baseline batch era,
 default/unforced model, no `--bare` available
@@ -92,8 +92,8 @@ call**, driven almost entirely by this repo's large global `CLAUDE.md` + skill/a
 declarations loading as system-prompt context on every call (~50–60K cache-creation tokens),
 not by the judging prompt itself. A full 22-call baseline batch was real money, order **$6–7**
 on this setup — not the trivial "a token or two" a casual reader might assume from "opt-in".
-The current default batch is larger: 58 calls (19 × 3 + 1). At the same measured per-call
-rate that is roughly **$17–21** per full batch (derived from the 2026-07-10 per-call range,
+The current default batch is larger: 64 calls (21 × 3 + 1). At the same measured per-call
+rate that is roughly **$19–24** per full batch (derived from the 2026-07-10 per-call range,
 not a new measurement).
 Forcing a cheaper model (`--model haiku` on the underlying CLI, not currently plumbed as a flow
 flag) cuts this roughly 5x, but changes what the eval measures (a cheaper, possibly weaker judge)
@@ -176,7 +176,7 @@ recipe above, and a change landing *during* one fixture's votes cannot alter tha
 fixture's prompt (built once, before any engine call). Replay keeps its own
 staleness hard-fail and `--report` stays offline; neither snapshots. No new
 dependency (`cp`/`cksum`/`mktemp` only), no shipped-fixture change (the corpus
-stays at 19 rows), no STOP-zone touch.
+stays at 21 rows), no STOP-zone touch.
 
 ## Modes
 
@@ -194,8 +194,8 @@ responses are frozen. Replay cannot test rules *effectiveness* — that stays li
 What it can do: hard-fail when `_eval_gate_rules_sha` ≠ the recorded hash (`fixtures stale —
 re-record live per ADR re-baseline rule`). Replay verdicts **never count toward the eval floor**.
 
-**Refresh protocol:** edit both sides of a rules change, run a live `--record` batch (19 × `--n 3`
-= 57 judge calls + 1 probe; 19 manifest rows) on a host with
+**Refresh protocol:** edit both sides of a rules change, run a live `--record` batch (21 × `--n 3`
+= 63 judge calls + 1 probe; 21 manifest rows) on a host with
 real `timeout`/`gtimeout`, commit the stripped `eval/replay/` tree (verdict lines only — no
 `session_id` / `cwd` envelopes) **in the same change** as the `gate-rules.md` edit. No
 operator-recorded batch exists yet — the `eval-replay` CI job skip-with-notice until then;
@@ -275,7 +275,7 @@ yet (the same "measure, don't assume" discipline that gated this build in the fi
   platform: a signal arriving while the runner is blocked on a foreground judge call was not
   observed to preempt that call promptly. Cleanup between fixtures/calls fires reliably; a
   normal (uninterrupted) run always cleans up its temp files immediately.
-- **Small fixture corpus (nineteen manifest rows)**: enough to prove the
+- **Small fixture corpus (21 manifest rows)**: enough to prove the
   mechanism and give a real number, not enough for statistical confidence across every
   stage/failure-mode combination. Widening the corpus is a natural v1.x follow-up, not a
   v1 blocker.
@@ -304,8 +304,8 @@ window; the mechanism was never confirmed at the time (rate-limit vs hook conten
 4. **Circuit breaker.** The FIRST evaluated fixture coming back UNRELIABLE (`invalid_count*3 > n`)
    aborts the batch with a distinct nonzero exit code (2) and NO `done` trailer written — the
    junk batch is invisible to `--report`/drift, so it cannot poison the baseline. `--keep-going`
-  forces the full batch; document worst case (≤ N_fixtures × n × 2 + 1 probe ≈ 115 calls at
-  default 19 manifest rows × 3).
+  forces the full batch; document worst case (≤ N_fixtures × n × 2 + 1 probe ≈ 127 calls at
+  default 21 manifest rows × 3).
 
 ### Rate-limit visibility (advisory, best-effort)
 

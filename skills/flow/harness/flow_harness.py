@@ -933,6 +933,19 @@ def cmd_rollup(con, a):
                 cursor_advance = n
                 continue
             row = _coerce_event(o)
+            if o.get("kind") == "verify-receipt":
+                # verify-receipt events carry a different column set (schema 015);
+                # they roll up into verify_receipt, not usage_event. Cursor and
+                # UNIQUE(src,line_no) idempotency are shared with the usage path.
+                vr = [src, n, o.get("card"), o.get("cmd"), o.get("sha256"), o.get("exit_code")]
+                c2 = con.execute(
+                    "INSERT OR IGNORE INTO verify_receipt (src,line_no,card,cmd,sha256,exit_code) VALUES (?,?,?,?,?,?)",
+                    vr,
+                )
+                if c2.rowcount and c2.rowcount > 0:
+                    rolled += 1
+                cursor_advance = n
+                continue
             vals = [src, n] + [row[c] for c in USAGE_COLS]
             c2 = con.execute(f"INSERT OR IGNORE INTO usage_event ({','.join(cols)}) VALUES ({ph})", vals)
             if c2.rowcount and c2.rowcount > 0:
@@ -1244,8 +1257,12 @@ def cmd_prune(con, a):
         # their line numbers are unrelated to the rewritten file, but the reset contract is
         # "mirror rows for this sink are rebuilt from the kept lines", and orphaned keyed
         # rows would be unreachable forever after.
-        con.execute("DELETE FROM usage_event WHERE src=? OR src LIKE ? || '#%'", (src, _canon_sink(src)))
-        con.execute("DELETE FROM rollup_cursor WHERE src=? OR src LIKE ? || '#%'", (src, _canon_sink(src)))
+        canon = _canon_sink(src)
+        def _like_prefix(value):
+            return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "#%"
+        for table in ("usage_event", "verify_receipt", "rollup_cursor"):
+            con.execute(f"DELETE FROM {table} WHERE src IN (?,?) OR src LIKE ? ESCAPE '\\' OR src LIKE ? ESCAPE '\\'",
+                        (src, canon, _like_prefix(src), _like_prefix(canon)))
         con.commit()
         print(json.dumps({"sink": src, "kept": len(kept), "dropped": len(lines) - len(kept)}))
     if getattr(a, "global_", False):

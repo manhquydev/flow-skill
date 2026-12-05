@@ -2170,6 +2170,186 @@ cmd_card_start() { # mark a card actively in progress (operator-visible in_progr
   return 0
 }
 
+# verify-command frontmatter support: `verify-command: <cmd>` on a card runs the
+# command (300s cap, stdout+stderr merged), records a sha256 receipt of the output
+# into the verify-receipt JSONL stream, and fails the gate on non-zero exit BEFORE
+# any status mutation.
+_card_verify_command() { # $1 = card file -> verify-command value ('' if absent)
+  sed -n '1,/^##[[:space:]]/ { s/^verify-command:[[:space:]]*//p; }' "$1" 2>/dev/null | head -1 | tr -d '\r' | sed 's/[[:space:]]*$//'
+}
+
+_verify_receipt_emit() { # $1 card, $2 cmd, $3 sha256, $4 exit_code -> append JSONL (best-effort)
+  _log_disabled && return 0
+  _ensure_cycle
+  local now ts cyc cmd_masked
+  now="$(_now)"
+  ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '')"
+  cyc="$(cat "$CYCLE_FILE" 2>/dev/null | tr -d '\r\n' || echo '')"
+  cmd_masked="$(_redact_verify_cmd "${2:-}")"
+  mkdir -p "$LOG_DIR" 2>/dev/null || true
+  printf '{"ts":"%s","epoch_s":%s,"session_id":"%s","cycle_id":"%s","kind":"verify-receipt","card":"%s","cmd":"%s","sha256":"%s","exit_code":%s}\n' \
+    "$ts" "$now" "$(_json_str "$(_session_id)")" "$cyc" \
+    "$(_json_str "${1:-}")" "$(_json_str "$cmd_masked")" "$(_json_str "${3:-}")" "${4:-1}" \
+    >> "$EVENTS_FILE" 2>/dev/null || true
+  return 0
+}
+
+_verify_run_with_timeout() { # seconds, output file, command; isolated process group and raw merged bytes
+  local timeout="$1" output="$2" command="$3" py="" sh_bin="" native_sh="" native_output="$2" native_started="${2}.started"
+  command -v python3 >/dev/null 2>&1 && py=python3
+  if [ -z "$py" ] && command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then py=python; fi
+  if [ -z "$py" ] && command -v py >/dev/null 2>&1 && py -3 -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then py='py -3'; fi
+  [ -n "$py" ] || { echo "FAIL: verify-command requires Python 3 for safe timeout cleanup" >&2; return 125; }
+  sh_bin="$(command -v sh 2>/dev/null || true)"
+  case "$(uname -s 2>/dev/null || true)" in
+    MINGW*|MSYS*|CYGWIN*)
+      command -v cygpath >/dev/null 2>&1 || { echo "FAIL: verify-command requires cygpath on Windows-like shells" >&2; return 125; }
+      [ -n "$sh_bin" ] || { echo "FAIL: verify-command could not find sh on PATH" >&2; return 125; }
+      native_sh="$(cygpath -w "$sh_bin" 2>/dev/null)" || { echo "FAIL: verify-command could not convert sh path with cygpath" >&2; return 125; }
+      [ -n "$native_sh" ] || { echo "FAIL: verify-command cygpath returned an empty sh path" >&2; return 125; }
+      native_output="$(cygpath -w "$output" 2>/dev/null)" || { echo "FAIL: verify-command could not convert output path with cygpath" >&2; return 125; }
+      [ -n "$native_output" ] || { echo "FAIL: verify-command cygpath returned an empty output path" >&2; return 125; }
+      native_started="$(cygpath -w "${output}.started" 2>/dev/null)" || { echo "FAIL: verify-command could not convert started-marker path with cygpath" >&2; return 125; }
+      [ -n "$native_started" ] || { echo "FAIL: verify-command cygpath returned an empty started-marker path" >&2; return 125; }
+      sh_bin="$native_sh"
+      ;;
+  esac
+  $py -c 'import os,sys,signal,subprocess
+import shutil
+seconds=int(sys.argv[1]); out=sys.argv[2]; cmd=sys.argv[3]; sh_bin=sys.argv[4]; started=sys.argv[5]
+if not sh_bin: sh_bin=shutil.which("sh") or ""
+if not sh_bin:
+    sys.stderr.write("FAIL: verify-command requires a runnable sh executable; sh was not found on PATH\n"); raise SystemExit(125)
+with open(out,"wb") as f:
+    kw={"stdout":f,"stderr":subprocess.STDOUT}
+    if os.name == "nt": kw["creationflags"]=subprocess.CREATE_NEW_PROCESS_GROUP
+    else: kw["start_new_session"]=True
+    try: p=subprocess.Popen([sh_bin,"-c",cmd],**kw)
+    except FileNotFoundError:
+        sys.stderr.write("FAIL: verify-command could not start sh executable: %s\n" % sh_bin); raise SystemExit(125)
+    except OSError as exc:
+        sys.stderr.write("FAIL: verify-command could not start sh executable %s: %s\n" % (sh_bin,exc)); raise SystemExit(125)
+    with open(started,"wb"): pass
+    job=None; job_api=None
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            class BASIC_LIMIT(ctypes.Structure):
+                _fields_=[("PerProcessUserTimeLimit",ctypes.c_longlong),("PerJobUserTimeLimit",ctypes.c_longlong),("LimitFlags",wintypes.DWORD),("MinimumWorkingSetSize",ctypes.c_size_t),("MaximumWorkingSetSize",ctypes.c_size_t),("ActiveProcessLimit",wintypes.DWORD),("Affinity",ctypes.c_size_t),("PriorityClass",wintypes.DWORD),("SchedulingClass",wintypes.DWORD)]
+            class IO_COUNTERS(ctypes.Structure):
+                _fields_=[("ReadOperationCount",ctypes.c_ulonglong),("WriteOperationCount",ctypes.c_ulonglong),("OtherOperationCount",ctypes.c_ulonglong),("ReadTransferCount",ctypes.c_ulonglong),("WriteTransferCount",ctypes.c_ulonglong),("OtherTransferCount",ctypes.c_ulonglong)]
+            class EXTENDED_LIMIT(ctypes.Structure):
+                _fields_=[("BasicLimitInformation",BASIC_LIMIT),("IoInfo",IO_COUNTERS),("ProcessMemoryLimit",ctypes.c_size_t),("JobMemoryLimit",ctypes.c_size_t),("PeakProcessMemoryUsed",ctypes.c_size_t),("PeakJobMemoryUsed",ctypes.c_size_t)]
+            k=ctypes.windll.kernel32
+            k.CreateJobObjectW.argtypes=[ctypes.c_void_p,wintypes.LPCWSTR]; k.CreateJobObjectW.restype=wintypes.HANDLE
+            k.SetInformationJobObject.argtypes=[wintypes.HANDLE,wintypes.INT,ctypes.c_void_p,wintypes.DWORD]; k.SetInformationJobObject.restype=wintypes.BOOL
+            k.AssignProcessToJobObject.argtypes=[wintypes.HANDLE,wintypes.HANDLE]; k.AssignProcessToJobObject.restype=wintypes.BOOL
+            k.TerminateJobObject.argtypes=[wintypes.HANDLE,wintypes.UINT]; k.TerminateJobObject.restype=wintypes.BOOL
+            k.CloseHandle.argtypes=[wintypes.HANDLE]; k.CloseHandle.restype=wintypes.BOOL
+            job=k.CreateJobObjectW(None,None)
+            if not job: raise ctypes.WinError()
+            limits=EXTENDED_LIMIT(); limits.BasicLimitInformation.LimitFlags=0x2000
+            if not k.SetInformationJobObject(job,9,ctypes.byref(limits),ctypes.sizeof(limits)): raise ctypes.WinError()
+            if not k.AssignProcessToJobObject(job,wintypes.HANDLE(int(p._handle))): raise ctypes.WinError()
+            job_api=k
+        except Exception as exc:
+            sys.stderr.write("FAIL: verify-command could not create or assign Windows Job Object (pid %s): %s; falling back to taskkill\n" % (p.pid,exc))
+            if job and job_api: job_api.CloseHandle(job)
+            job=None; job_api=None
+    def kill_tree():
+        if os.name == "nt":
+            if job and job_api:
+                try:
+                    if job_api.TerminateJobObject(job,124):
+                        job_api.CloseHandle(job); p.wait(); return
+                    sys.stderr.write("FAIL: verify-command could not terminate Windows Job Object (pid %s); falling back to taskkill\n" % p.pid)
+                except Exception as exc:
+                    sys.stderr.write("FAIL: verify-command could not terminate Windows Job Object (pid %s): %s; falling back to taskkill\n" % (p.pid,exc))
+                try: job_api.CloseHandle(job)
+                except Exception: pass
+            try: tk=subprocess.run(["taskkill","/T","/F","/PID",str(p.pid)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            except OSError as exc:
+                if p.poll() is None: sys.stderr.write("FAIL: verify-command could not terminate Windows process tree (pid %s): %s\n" % (p.pid,exc))
+            else:
+                if tk.returncode != 0 and p.poll() is None: sys.stderr.write("FAIL: verify-command taskkill exited %s for Windows process tree (pid %s)\n" % (tk.returncode,p.pid))
+            if p.poll() is None: p.kill()
+            p.wait()
+        else:
+            try: os.killpg(p.pid,signal.SIGTERM)
+            except ProcessLookupError: pass
+            try: p.wait(timeout=0.75)
+            except subprocess.TimeoutExpired: pass
+            try: os.killpg(p.pid,signal.SIGKILL)
+            except ProcessLookupError: pass
+            p.wait()
+    class Cancelled(Exception): pass
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, lambda signum, frame: (_ for _ in ()).throw(Cancelled()))
+    try:
+        result=p.wait(timeout=seconds)
+        if job and job_api: job_api.CloseHandle(job)
+        raise SystemExit(result)
+    except Cancelled:
+        kill_tree(); raise SystemExit(143)
+    except KeyboardInterrupt:
+        kill_tree(); raise SystemExit(130)
+    except subprocess.TimeoutExpired:
+        kill_tree(); raise SystemExit(124)' "$timeout" "$native_output" "$command" "$sh_bin" "$native_started"
+}
+
+_verify_command_gate() { # $1 card id, $2 card file -> 0 pass / 1 fail
+  local vc; vc="$(_card_verify_command "$2")"
+  [ -n "$vc" ] || return 0
+  local approval="$ROOT/.flow/verify-allowlist" tf rc sha timeout started
+  local expected line approved=0
+  expected="$1$(printf '\t')$vc"
+  if [ -f "$approval" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="$(printf '%s' "$line" | tr -d '\r')"
+      [ "$line" = "$expected" ] && approved=1
+    done < "$approval"
+  fi
+  if [ "$approved" -ne 1 ]; then
+    echo "FAIL: card $1 verify-command is not approved in .flow/verify-allowlist"
+    return 1
+  fi
+  timeout="${FLOW_VERIFY_TIMEOUT:-300}"
+  case "$timeout" in ''|*[!0-9]*|0*) echo "FAIL: FLOW_VERIFY_TIMEOUT must be a positive integer"; return 1;; esac
+  tf="$(mktemp 2>/dev/null || echo "${TMPDIR:-/tmp}/.flow_vcmd_${$}_$RANDOM")"
+  started="${tf}.started"
+  rm -f "$started" 2>/dev/null
+  ( cd "$ROOT" && _verify_run_with_timeout "$timeout" "$tf" "$vc" )
+  rc=$?
+  if [ ! -f "${tf}.started" ]; then
+    rm -f "$tf" "${tf}.started" 2>/dev/null
+    return 1
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha="$(sha256sum "$tf" 2>/dev/null | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    sha="$(shasum -a 256 "$tf" 2>/dev/null | awk '{print $1}')"
+  else
+    if command -v python3 >/dev/null 2>&1; then
+      sha="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$tf" 2>/dev/null)"
+    else sha=""; fi
+  fi
+  if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{64}$'; then
+    echo "FAIL: card $1 verify-command: sha256 calculation failed or no supported hash utility (sha256sum/shasum/python3)"
+    rm -f "$tf" "${tf}.started" 2>/dev/null
+    return 1
+  fi
+  _verify_receipt_emit "$1" "$vc" "$sha" "$rc"
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: verify-command exited $rc"
+    tail -5 "$tf" 2>/dev/null | _redact_secrets | _redact_verify_cmd | sed 's/^/      /'
+    rm -f "$tf" "${tf}.started" 2>/dev/null
+    return 1
+  fi
+  rm -f "$tf" "${tf}.started" 2>/dev/null
+  return 0
+}
+
 cmd_card_done() { # CLI-owned flip to done, gated by the SAME done-rules as '/flow check' (revert on fail)
   local arg="${1:-}"
   if [ -z "$arg" ]; then echo "usage: /flow card done C-NNN"; return 1; fi
@@ -2222,6 +2402,14 @@ cmd_card_done() { # CLI-owned flip to done, gated by the SAME done-rules as '/fl
     fi
   fi
 
+  # verify-command gate BEFORE any status mutation (fail keeps status unchanged).
+  if ! _verify_command_gate "$id" "$file"; then
+    if [ "$enforce" = "1" ]; then
+      _att_lock_release "$lname2"; _att_lock_release "$lname"; _att_auto_lock_release
+    fi
+    echo "FAIL: $id verify-command gate failed (status unchanged)."
+    return 1
+  fi
   # On INT/TERM after flip-to-done: restore todo and abort (fail-closed). Never continue
   # into durable complete after a partial restore.
   # shellcheck disable=SC2064
@@ -2468,6 +2656,15 @@ cmd_check() {
       found=1
     fi
   done
+
+  # 4b) verify-command frontmatter: run it, receipt the output sha256; non-zero
+  #     exit fails the gate (and cmd_card_done callers revert/keep todo).
+  #     Skip when called from cmd_card_done (--withhold-pass) which runs it pre-flip.
+  if [ "$withhold_pass" -ne 1 ]; then
+    if ! _verify_command_gate "$id" "$file"; then
+      found=1
+    fi
+  fi
 
   # 5) if done: all Verify boxes checked AND Evidence is real world-state (multi-signal floor)
   if [ "$st" = "done" ]; then
@@ -7518,6 +7715,23 @@ _mask_secrets() {
       printf '***redacted***' ;;
     *) printf '%s' "${1:-}" ;;
   esac
+}
+
+_redact_verify_cmd() {
+  local input="${1:-}" py=""
+  [ "$#" -gt 0 ] || input="$(cat)"
+  if command -v python3 >/dev/null 2>&1; then py=python3
+  elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then py=python
+  elif command -v py >/dev/null 2>&1 && py -3 -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then py='py -3'
+  fi
+  if [ -n "$py" ]; then
+    printf '%s' "$input" | _redact_secrets | $py -c 'import re,sys
+s=sys.stdin.read()
+pat=re.compile(r"(?i)(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*(?:PASS|PASSWORD|SECRET|TOKEN|PIN|KEY))([ \t]*=[ \t]*)(\"[^\"]*\"|\x27[^\x27]*\x27|[^ \t\r\n]+)")
+sys.stdout.write(pat.sub(lambda m:m.group(1)+m.group(2)+"[REDACTED]",s))'
+  else
+    printf '%s' "$input"
+  fi
 }
 
 _flow_version() {
