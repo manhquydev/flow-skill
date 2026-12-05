@@ -86,6 +86,14 @@ ev="$(grep 'verify-receipt' "$SB/.flow/events.jsonl" 2>/dev/null | tail -1)"
 has "$ev" '"exit_code":3' "receipt event records exit_code 3"
 rm -rf "$SB"
 
+echo "B2) verify-command exit 125 still emits a receipt"
+mkcard 'exit 125'
+out="$(bash "$RUN" card done C-001 2>&1)"; rc=$?
+ck 1 "$rc" "card done exits 1 when verify-command exits 125"
+ev="$(grep 'verify-receipt' "$SB/.flow/events.jsonl" 2>/dev/null | tail -1)"
+has "$ev" '"exit_code":125' "command exit 125 is recorded in verify-receipt"
+rm -rf "$SB"
+
 echo "C) control: no verify-command frontmatter -> unchanged behavior, no receipt event"
 mkcard ''
 out="$(bash "$RUN" card done C-001 2>&1)"; rc=$?

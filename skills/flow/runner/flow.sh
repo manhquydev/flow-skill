@@ -2195,7 +2195,7 @@ _verify_receipt_emit() { # $1 card, $2 cmd, $3 sha256, $4 exit_code -> append JS
 }
 
 _verify_run_with_timeout() { # seconds, output file, command; isolated process group and raw merged bytes
-  local timeout="$1" output="$2" command="$3" py="" sh_bin="" native_sh="" native_output="$2"
+  local timeout="$1" output="$2" command="$3" py="" sh_bin="" native_sh="" native_output="$2" native_started="${2}.started"
   command -v python3 >/dev/null 2>&1 && py=python3
   if [ -z "$py" ] && command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then py=python; fi
   if [ -z "$py" ] && command -v py >/dev/null 2>&1 && py -3 -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then py='py -3'; fi
@@ -2209,12 +2209,14 @@ _verify_run_with_timeout() { # seconds, output file, command; isolated process g
       [ -n "$native_sh" ] || { echo "FAIL: verify-command cygpath returned an empty sh path" >&2; return 125; }
       native_output="$(cygpath -w "$output" 2>/dev/null)" || { echo "FAIL: verify-command could not convert output path with cygpath" >&2; return 125; }
       [ -n "$native_output" ] || { echo "FAIL: verify-command cygpath returned an empty output path" >&2; return 125; }
+      native_started="$(cygpath -w "${output}.started" 2>/dev/null)" || { echo "FAIL: verify-command could not convert started-marker path with cygpath" >&2; return 125; }
+      [ -n "$native_started" ] || { echo "FAIL: verify-command cygpath returned an empty started-marker path" >&2; return 125; }
       sh_bin="$native_sh"
       ;;
   esac
   $py -c 'import os,sys,signal,subprocess
 import shutil
-seconds=int(sys.argv[1]); out=sys.argv[2]; cmd=sys.argv[3]; sh_bin=sys.argv[4]
+seconds=int(sys.argv[1]); out=sys.argv[2]; cmd=sys.argv[3]; sh_bin=sys.argv[4]; started=sys.argv[5]
 if not sh_bin: sh_bin=shutil.which("sh") or ""
 if not sh_bin:
     sys.stderr.write("FAIL: verify-command requires a runnable sh executable; sh was not found on PATH\n"); raise SystemExit(125)
@@ -2227,6 +2229,7 @@ with open(out,"wb") as f:
         sys.stderr.write("FAIL: verify-command could not start sh executable: %s\n" % sh_bin); raise SystemExit(125)
     except OSError as exc:
         sys.stderr.write("FAIL: verify-command could not start sh executable %s: %s\n" % (sh_bin,exc)); raise SystemExit(125)
+    with open(started,"wb"): pass
     job=None; job_api=None
     if os.name == "nt":
         try:
@@ -2292,13 +2295,13 @@ with open(out,"wb") as f:
     except KeyboardInterrupt:
         kill_tree(); raise SystemExit(130)
     except subprocess.TimeoutExpired:
-        kill_tree(); raise SystemExit(124)' "$timeout" "$native_output" "$command" "$sh_bin"
+        kill_tree(); raise SystemExit(124)' "$timeout" "$native_output" "$command" "$sh_bin" "$native_started"
 }
 
 _verify_command_gate() { # $1 card id, $2 card file -> 0 pass / 1 fail
   local vc; vc="$(_card_verify_command "$2")"
   [ -n "$vc" ] || return 0
-  local approval="$ROOT/.flow/verify-allowlist" tf rc sha timeout
+  local approval="$ROOT/.flow/verify-allowlist" tf rc sha timeout started
   local expected line approved=0
   expected="$1$(printf '\t')$vc"
   if [ -f "$approval" ]; then
@@ -2314,10 +2317,12 @@ _verify_command_gate() { # $1 card id, $2 card file -> 0 pass / 1 fail
   timeout="${FLOW_VERIFY_TIMEOUT:-300}"
   case "$timeout" in ''|*[!0-9]*|0*) echo "FAIL: FLOW_VERIFY_TIMEOUT must be a positive integer"; return 1;; esac
   tf="$(mktemp 2>/dev/null || echo "${TMPDIR:-/tmp}/.flow_vcmd_${$}_$RANDOM")"
+  started="${tf}.started"
+  rm -f "$started" 2>/dev/null
   ( cd "$ROOT" && _verify_run_with_timeout "$timeout" "$tf" "$vc" )
   rc=$?
-  if [ "$rc" -eq 125 ]; then
-    rm -f "$tf" 2>/dev/null
+  if [ ! -f "${tf}.started" ]; then
+    rm -f "$tf" "${tf}.started" 2>/dev/null
     return 1
   fi
   if command -v sha256sum >/dev/null 2>&1; then
@@ -2331,17 +2336,17 @@ _verify_command_gate() { # $1 card id, $2 card file -> 0 pass / 1 fail
   fi
   if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{64}$'; then
     echo "FAIL: card $1 verify-command: sha256 calculation failed or no supported hash utility (sha256sum/shasum/python3)"
-    rm -f "$tf" 2>/dev/null
+    rm -f "$tf" "${tf}.started" 2>/dev/null
     return 1
   fi
   _verify_receipt_emit "$1" "$vc" "$sha" "$rc"
   if [ "$rc" -ne 0 ]; then
     echo "FAIL: verify-command exited $rc"
     tail -5 "$tf" 2>/dev/null | _redact_secrets | _redact_verify_cmd | sed 's/^/      /'
-    rm -f "$tf" 2>/dev/null
+    rm -f "$tf" "${tf}.started" 2>/dev/null
     return 1
   fi
-  rm -f "$tf" 2>/dev/null
+  rm -f "$tf" "${tf}.started" 2>/dev/null
   return 0
 }
 
