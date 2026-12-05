@@ -61,6 +61,7 @@ has "$ev" '"exit_code":0' "event carries exit_code 0"
 sha="$(printf '%s' "$ev" | sed -nE 's/.*"sha256":"([0-9a-f]{64})".*/\1/p')"
 expected_sha="$(printf 'verify-out hello\n' | sha256sum 2>/dev/null | awk '{print $1}')"
 [ -n "$expected_sha" ] || expected_sha="$(printf 'verify-out hello\n' | shasum -a 256 2>/dev/null | awk '{print $1}')"
+[ -n "$expected_sha" ] || expected_sha="$(printf 'verify-out hello\n' | "$PY" -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
 ck "$expected_sha" "$sha" "sha256 matches exact output digest (including trailing newline)"
 st="$(sed -n 's/^status: *//p' "$SB/cards/C-001.md" | tr -d '[:space:]')"
 ck done "$st" "status flipped to done"
@@ -320,6 +321,7 @@ c.commit()
 PYSQL
   FLOW_PROJECT_ROOT="$(py_path "$SB")" "$PY" "$PY_HARNESS" prune --src "$(py_path "$p_a")" --keep 1 >/dev/null 2>&1
   q="$($PY -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("select count(*) from verify_receipt where src like ?",(sys.argv[2]+"#%",)).fetchone()[0])' "$(py_path "$db")" "$pXa")"; ck 1 "$q" "prune preserves underscore sibling verify_receipt rows"
+  q="$($PY -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("select count(*) from usage_event where src like ?",(sys.argv[2]+"#%",)).fetchone()[0], c.execute("select count(*) from rollup_cursor where src like ?",(sys.argv[2]+"#%",)).fetchone()[0])' "$(py_path "$db")" "$pXa")"; ck '1 1' "$q" "prune preserves underscore sibling usage_event and rollup_cursor rows"
   rm -rf "$SB"
 fi
 
