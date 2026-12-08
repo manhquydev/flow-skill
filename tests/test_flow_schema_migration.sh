@@ -225,25 +225,27 @@ assert c.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
 print('process interruption rolls back DDL and data; retry preserves pause')
 c.close()
 # Exercise actual migrate -> backup -> migration transaction under process death.
-migration = os.path.join(sys.argv[2], '016-interruption.sql')
+# Keep the synthetic version beyond the real schema so it can never be pre-applied.
+version = max(v for v, _ in _db._migrations()) + 1
+migration = os.path.join(sys.argv[2], '%03d-interruption.sql' % version)
 with open(migration, 'w') as f:
     f.write("CREATE TABLE migration_interrupted (x INTEGER); "
             "INSERT INTO decision(id,title) VALUES ('retry','migration write'); "
-            "INSERT INTO schema_version(version) VALUES (16);")
+            "INSERT INTO schema_version(version) VALUES (%d);" % version)
 prior_backups = set(glob.glob(path + '.pre-migration-*.sqlite3'))
 c = _db.connect(db_path=path, auto_migrate=False)
 pre_crash = snapshot(c); c.close()
 code = '''import os,sys
 sys.path.insert(0,sys.argv[1]); import _db
 c=_db.connect(db_path=sys.argv[2],auto_migrate=False)
-_db._migrations=lambda:[(16,sys.argv[3])]
+_db._migrations=lambda:[(int(sys.argv[4]),sys.argv[3])]
 def interrupt(sql):
     if 'INSERT' in sql and 'schema_version' in sql:
         os._exit(29)
 c.set_trace_callback(interrupt)
 _db.migrate(c)
 '''
-assert subprocess.run([sys.executable, '-c', code, sys.argv[1], path, migration]).returncode == 29
+assert subprocess.run([sys.executable, '-c', code, sys.argv[1], path, migration, str(version)]).returncode == 29
 retained = set(glob.glob(path + '.pre-migration-*.sqlite3')) - prior_backups
 assert len(retained) == 1
 retained_path = retained.pop()
@@ -257,8 +259,8 @@ c = _db.connect(db_path=path, auto_migrate=False)
 assert snapshot(c) == pre_crash
 original_migrations = _db._migrations
 try:
-    _db._migrations = lambda: [(16, migration)]
-    assert _db.migrate(c) == [16]
+    _db._migrations = lambda: [(version, migration)]
+    assert _db.migrate(c) == [version]
     assert _db.migrate(c) == []
 finally:
     _db._migrations = original_migrations
