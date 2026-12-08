@@ -260,6 +260,37 @@ bash "$RUN" attest cost status --stage 06-foo >/dev/null 2>&1; ck 2 $? "cost sta
 bash "$RUN" attest cost bogus >/dev/null 2>&1; ck 2 $? "unknown cost subcommand exits 2"
 rm -rf "$SB"
 
+echo "J2) exact stages and explicit option values"
+setup_repo
+for flag in --run-id --subject-fingerprint --attestation-ref; do
+  bash "$RUN" attest cost record --stage 05-contract --model-id claude-sonnet-5.5 --input-tokens 1 --output-tokens 1 "$flag" >/dev/null 2>&1
+  ck 2 $? "$flag without value exits 2"
+done
+bash "$RUN" attest cost status --stage >/dev/null 2>&1; ck 2 $? "status --stage without value exits 2"
+bash "$RUN" attest cost status --stage "00-idea 00-inspect" >/dev/null 2>&1; ck 2 $? "joined stage names rejected"
+[ ! -e "$COST" ]; ck 0 $? "invalid arguments do not write receipt"
+rm -rf "$SB"
+
+echo "J3) CRLF compatibility and malformed semantic fingerprint fallback"
+setup_repo
+bash "$RUN" attest semantic --stage 05-contract --revision HEAD --owner bin/owner_semantic_stage.txt >/dev/null 2>&1
+SEM="$SB/.flow/attestations/semantic_gate/stage-05-contract.receipt"
+[ -s "$SEM" ]; ck 0 $? "semantic receipt fixture minted"
+sedi 's/^subject_fingerprint: .*/subject_fingerprint: invalid-fingerprint/' "$SEM"
+bash "$RUN" attest cost record --stage 05-contract --model-id claude-sonnet-5.5 --input-tokens 12 --output-tokens 1 >/dev/null 2>&1
+ck 0 $? "invalid semantic fingerprint falls back to HEAD"
+fp="git-sha1:$(git -C "$SB" rev-parse HEAD:flow/05-contract.md)"
+has "$(cat "$COST")" "^subject_fingerprint: $fp$" "fallback uses HEAD stage blob"
+has "$(cat "$COST")" '^attestation_ref: none$' "fallback does not attach invalid semantic receipt"
+ck "cost stage 05-contract: current" "$(cost_status)" "status also ignores invalid semantic fingerprint"
+rm -f "$SEM"
+write_sample
+awk '{ sub(/\r$/, ""); printf "%s\r\n", $0 }' "$COST" > "$COST.tmp" && mv "$COST.tmp" "$COST"
+ck "cost stage 05-contract: current" "$(cost_status)" "CRLF record parses"
+awk '/^input_tokens:/ { sub(/12000/, "12\r000") } { print }' "$COST" > "$COST.tmp" && mv "$COST.tmp" "$COST"
+ck "cost stage 05-contract: invalid" "$(cost_status)" "interior carriage return rejected"
+rm -rf "$SB"
+
 echo "K) cost status without --stage lists all stages"
 setup_repo
 bash "$RUN" attest cost record --stage 05-contract --model-id claude-sonnet-5.5 --input-tokens 12000 --output-tokens 3000 >/dev/null 2>&1
@@ -274,12 +305,12 @@ echo "L) PR #115 review regression tests"
 setup_repo
 TMP_COST_PARENT="$(mktemp -d)"
 mkdir -p "$TMP_COST_PARENT/cost"
-cp -R "$SB" "$TMP_COST_PARENT/cost/repo"
-SB="$TMP_COST_PARENT/cost/repo"; export FLOW_PROJECT_ROOT="$SB"
+mv "$SB" "$TMP_COST_PARENT/cost/repo[1]"
+SB="$TMP_COST_PARENT/cost/repo[1]"; export FLOW_PROJECT_ROOT="$SB"
 COST="$SB/.flow/attestations/cost/stage-05-contract.receipt"
 bash "$RUN" attest semantic --stage 05-contract --revision HEAD --owner bin/owner_semantic_stage.txt >/dev/null 2>&1
 bash "$RUN" attest cost record --stage 05-contract --model-id claude-sonnet-5.5 --input-tokens 1 --output-tokens 1 >/dev/null 2>&1
-bash "$RUN" attest verify-chain >/dev/null 2>&1; ck 0 $? "parent /cost/ path does not hide valid chain"
+bash "$RUN" attest verify-chain >/dev/null 2>&1; ck 0 $? "literal brackets and parent /cost/ preserve valid chain"
 mkdir -p "$SB/.flow/attestations/semantic_gate"
 printf 'untracked\n' > "$SB/.flow/attestations/semantic_gate/untracked.receipt"
 out="$(bash "$RUN" attest verify-chain 2>&1)"; rc=$?
@@ -339,6 +370,11 @@ FLOW_PROJECT_ROOT="$NON_GIT" bash "$RUN" next >"$NON_GIT/out" 2>"$NON_GIT/err"; 
 ck 0 "$rc" "non-git flow next warn-only"
 has "$(cat "$NON_GIT/err")" 'cost receipt' "non-git next warns about cost"
 rm -rf "$NON_GIT"
+printf '# 02-scope\n## Gate\n- [ ] earlier stage still pending\n' > "$SB/flow/02-scope.md"
+out="$(bash "$RUN" next 2>&1)"; rc=$?
+ck 1 "$rc" "next still blocks on earlier gate"
+has "$out" 'cost receipt missing for stage 02-scope' "next warns for actual blocking stage"
+has "$out" 'FAIL: gate for stage 02-scope' "existing gate behavior preserved"
 printf '# 00-inspect\n- [ ] assessment pending\n' > "$SB/flow/00-inspect.md"
 out="$(bash "$RUN" next 2>&1)"
 has "$out" 'cost receipt missing for stage 00-inspect' "uncleaned 00-inspect cost warning"

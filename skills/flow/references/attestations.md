@@ -275,18 +275,18 @@ Card/live receipts gate transitions after activation.
 | merged `workspace remove` | Warn | Both receipts | Block |
 | unmerged remove | Existing abandon | Allow without receipts | Allow |
 
-No hidden bypass flag. Manual continuation: `flow auto stop`.
+No bypass flag. Continue manually: `flow auto stop`.
 
 ## Main state-root resolution
 
-Bash must match Python `_db.default_db_path` intent:
+Bash mirrors Python `_db.default_db_path`:
 
 1. Explicit `FLOW_PROJECT_ROOT` is project root.
 2. Resolve Git worktree top + first/main worktree.
 3. Linked worktree subpath → equivalent main-worktree subpath.
 4. Submodule / `--separate-git-dir` ambiguity → current root + local receipts
    warning; never place `.flow` inside Git internals.
-5. Receipts readable without Python.
+5. No Python required.
 
 ## CLI surface
 
@@ -296,7 +296,8 @@ flow attest semantic --card <id> --base <rev> --revision <rev> --owner <manifest
 flow attest live-verify <id> --revision <rev> --owner <manifest>
 flow attest status [<stage|card>]
 flow attest recover <C-NNN> --mark-failed
-flow attest cost record|status [--stage <stage>] [options]
+flow attest cost record --stage <stage> [options]
+flow attest cost status [--stage <stage>]
 flow auto
 flow auto stop
 ```

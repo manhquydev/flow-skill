@@ -785,7 +785,7 @@ _att_chain_verify() { # exit 0 OK, 1 BROKEN/MISMATCH/MISSING/UNTRACKED, 2 NO-LED
     # receipt files and require a ledger entry for each. cost/ receipts are
     # accounting evidence, not chained attestations, so the enumeration skips
     # them (see references/cost-receipts.md).
-    local keysf untracked=0 rf rkind rname rst rsid rkey
+    local keysf untracked=0 rf rkind rname rst rsid rkey attdir receipt_files
     if ! keysf="$(mktemp "${TMPDIR:-/tmp}/.att-chain-keys.XXXXXX" 2>/dev/null)"; then
       echo "chain: BROKEN (cannot create temp file for ledger key index)"
       rm -f "$tmpf" 2>/dev/null || true
@@ -796,8 +796,15 @@ _att_chain_verify() { # exit 0 OK, 1 BROKEN/MISMATCH/MISSING/UNTRACKED, 2 NO-LED
       rm -f "$tmpf" "$keysf" 2>/dev/null || true
       return 1
     fi
+    attdir="$(_att_dir)"
+    if ! receipt_files="$(cd "$attdir" && find . -path './cost' -prune -o -type f -name '*.receipt' -print)"; then
+      echo "chain: BROKEN (cannot enumerate receipt files)"
+      rm -f "$tmpf" "$keysf" 2>/dev/null || true
+      return 1
+    fi
     while IFS= read -r rf; do
       [ -n "$rf" ] || continue
+      rf="$attdir/${rf#./}"
       rkind="$(basename "$(dirname "$rf")")"
       rname="$(basename "$rf" .receipt)"
       case "$rname" in
@@ -808,7 +815,7 @@ _att_chain_verify() { # exit 0 OK, 1 BROKEN/MISMATCH/MISSING/UNTRACKED, 2 NO-LED
       rkey="$rkind/$rst/$rsid"
       grep -qxF "$rkey" "$keysf" 2>/dev/null || { echo "chain: UNTRACKED $rf (receipt has no ledger entry)"; untracked=1; break; }
     done <<EOF
-$(find "$(_att_dir)" -type f -name '*.receipt' ! -path "$(_att_dir)/cost/*" 2>/dev/null)
+$receipt_files
 EOF
     rm -f "$keysf" 2>/dev/null || true
     [ "$untracked" -eq 0 ] || { rm -f "$tmpf" 2>/dev/null || true; return 1; }
@@ -832,7 +839,10 @@ _ATT_COST_ERR=""
 _ATT_COST_STALE=""
 
 _att_cost_is_stage() {
-  case " $_ATT_COST_STAGES " in *" $1 "*) return 0 ;; esac
+  local stage
+  for stage in $_ATT_COST_STAGES; do
+    [ "$1" != "$stage" ] || return 0
+  done
   return 1
 }
 
@@ -936,8 +946,9 @@ _att_cost_parse() { # $1 path $2 expected stage — sets _ATT_C_* ; sets _ATT_CO
   size="$(wc -c < "$f" 2>/dev/null | tr -d ' ')"
   [ "${size:-0}" -le 16384 ] || { _ATT_COST_ERR="receipt oversized"; return 1; }
   while IFS= read -r line || [ -n "$line" ]; do
-    line="$(printf '%s' "$line" | tr -d '\r')"
+    line="${line%$'\r'}"
     n=$((n + 1))
+    case "$line" in *$'\r'*) _ATT_COST_ERR="line $n unexpected carriage return"; return 1 ;; esac
     [ "$n" -le 64 ] || { _ATT_COST_ERR="too many lines"; return 1; }
     [ -n "$line" ] || { _ATT_COST_ERR="blank line $n"; return 1; }
     case "$line" in
@@ -1036,6 +1047,13 @@ _att_cost_parse() { # $1 path $2 expected stage — sets _ATT_C_* ; sets _ATT_CO
   return 0
 }
 
+_att_cost_semantic_fingerprint() { # $1 receipt path $2 expected stage
+  [ -n "$1" ] && _att_receipt_parse "$1" &&
+    [ "$_ATT_R_kind" = semantic_gate ] &&
+    [ "$_ATT_R_subject_type" = stage ] && [ "$_ATT_R_subject_id" = "$2" ] &&
+    _att_cost_valid_fingerprint "$_ATT_R_subject_fingerprint"
+}
+
 _att_cost_stale_reason() { # uses _ATT_C_* from a prior _att_cost_parse; sets _ATT_COST_STALE; 0=stale
   local stage="$_ATT_C_stage" ref target apath afp headfp
   _ATT_COST_STALE=""
@@ -1045,7 +1063,7 @@ _att_cost_stale_reason() { # uses _ATT_C_* from a prior _att_cost_parse; sets _A
     [ -f "$target" ] || { _ATT_COST_STALE="attestation_ref target missing: $ref"; return 0; }
   fi
   apath="$(_att_receipt_path semantic_gate stage "$stage" 2>/dev/null || true)"
-  if [ -n "$apath" ] && [ -f "$apath" ] && _att_receipt_parse "$apath" 2>/dev/null; then
+  if _att_cost_semantic_fingerprint "$apath" "$stage" 2>/dev/null; then
     afp="$_ATT_R_subject_fingerprint"
     [ "$afp" = "$_ATT_C_subject_fingerprint" ] || { _ATT_COST_STALE="subject_fingerprint differs from stage attestation receipt"; return 0; }
     return 1
@@ -1126,8 +1144,12 @@ timestamp: ${_ATT_CW_timestamp}
 _att_cost_record() { # flow attest cost record --stage S --model-id M --input-tokens N --output-tokens N [options]
   local stage="" model="" in_tok="" out_tok="" src="reported" cap="none"
   local ptv="$_ATT_COST_PRICE_TABLE_VERSION" run_id="" fp="" aref=""
-  local apath rel prices in_price out_price cost status ts dest
+  local apath semantic_fp="" prices in_price out_price cost status ts dest
   while [ $# -gt 0 ]; do
+    case "$1" in
+      --stage|--model-id|--input-tokens|--output-tokens|--token-count-source|--budget-cap-mcredits|--price-table-version|--run-id|--subject-fingerprint|--attestation-ref)
+        case "${2:-}" in ''|--*) echo "FAIL: $1 requires a value"; return 2 ;; esac ;;
+    esac
     case "$1" in
       --stage) shift; stage="${1:-}" ;;
       --model-id) shift; model="${1:-}" ;;
@@ -1154,21 +1176,21 @@ _att_cost_record() { # flow attest cost record --stage S --model-id M --input-to
   _att_cost_valid_model_id "$model" || { echo "FAIL: --model-id must be printable, non-whitespace, and at most 128 characters"; return 2; }
   [ -z "$run_id" ] && run_id="$(_att_cost_mint_run_id)"
   _att_cost_valid_label "$run_id" || { echo "FAIL: --run-id invalid"; return 2; }
+  apath="$(_att_receipt_path semantic_gate stage "$stage" 2>/dev/null || true)"
+  if _att_cost_semantic_fingerprint "$apath" "$stage" 2>/dev/null; then
+    semantic_fp="$_ATT_R_subject_fingerprint"
+  fi
   if [ -z "$fp" ]; then
-    apath="$(_att_receipt_path semantic_gate stage "$stage" 2>/dev/null || true)"
-    if [ -n "$apath" ] && [ -f "$apath" ] && _att_receipt_parse "$apath" 2>/dev/null; then
-      fp="$_ATT_R_subject_fingerprint"
-    elif _att_git_ok 2>/dev/null; then
+    fp="$semantic_fp"
+    if [ -z "$fp" ] && _att_git_ok 2>/dev/null; then
       fp="$(_att_stage_fingerprint "$stage" HEAD 2>/dev/null || true)"
     fi
-    [ -n "$fp" ] || { echo "FAIL: no subject fingerprint: stage $stage has no attestation receipt and no committed stage blob; pass --subject-fingerprint"; return 2; }
+    [ -n "$fp" ] || { echo "FAIL: no subject fingerprint: stage $stage has no valid attestation fingerprint and no committed stage blob; pass --subject-fingerprint"; return 2; }
   fi
   _att_cost_valid_fingerprint "$fp" || { echo "FAIL: --subject-fingerprint must be git-sha1:<40 hex> or git-sha256:<64 hex>"; return 2; }
   if [ -z "$aref" ]; then
-    apath="$(_att_receipt_path semantic_gate stage "$stage" 2>/dev/null || true)"
-    if [ -n "$apath" ] && [ -f "$apath" ]; then
-      rel=".flow/attestations/semantic_gate/stage-${stage}.receipt"
-      aref="$rel"
+    if [ -n "$semantic_fp" ] && [ "$fp" = "$semantic_fp" ]; then
+      aref=".flow/attestations/semantic_gate/stage-${stage}.receipt"
     else
       aref="none"
     fi
@@ -1215,7 +1237,9 @@ _att_cost_status_cmd() { # flow attest cost status [--stage S]
   local stage="" s st
   while [ $# -gt 0 ]; do
     case "$1" in
-      --stage) shift; stage="${1:-}" ;;
+      --stage)
+        case "${2:-}" in ''|--*) echo "FAIL: --stage requires a value"; return 2 ;; esac
+        shift; stage="$1" ;;
       *) echo "usage: flow attest cost status [--stage <stage>]"; return 2 ;;
     esac
     shift 2>/dev/null || true

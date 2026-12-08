@@ -1861,6 +1861,9 @@ cmd_next() {
     stage_skipped "$s" && continue
     [ -f "$FLOW_DIR/$s.md" ] || continue
     if ! scan_gate "$FLOW_DIR/$s.md" >/dev/null 2>&1; then
+      if [ "$s" != "$_cur_stage" ] && _att_cost_is_stage "$s"; then
+        _att_cost_warn "$s" || true
+      fi
       echo "FAIL: gate for stage $s is not clean; an earlier stage is still BLOCKED if later files exist."
       scan_gate "$FLOW_DIR/$s.md"
       FLOW_LOG_STAGE_TO="$s"
