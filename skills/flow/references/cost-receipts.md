@@ -30,7 +30,7 @@ Required keys, **canonical order**, single-line `key: value`:
 | 1 | `schema` | literal `flow-cost/v1` |
 | 2 | `run_id` | `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`, minted `run-YYYYMMDD-HHMMSS-<6 lowercase hex>` |
 | 3 | `stage` | one of `00-idea`, `00-inspect`, `01-research`, `02-scope`, `03-prd`, `04-adr`, `05-contract` |
-| 4 | `subject_fingerprint` | `git-sha1:<40 hex>` or `git-sha256:<64 hex>`, copied from the stage attestation receipt when one exists, else the stage blob at HEAD |
+| 4 | `subject_fingerprint` | `git-sha1:<40 hex>` or `git-sha256:<64 hex>`, copied from a valid stage attestation fingerprint, else the stage blob at HEAD |
 | 5 | `attestation_ref` | `none` or a relative path, e.g. `.flow/attestations/semantic_gate/stage-05-contract.receipt` |
 | 6 | `model_id` | printable non-whitespace ASCII (0x21–0x7e), ≤128 bytes — the model as billed |
 | 7 | `input_tokens` | non-negative integer, ≤12 digits |
@@ -138,12 +138,14 @@ flow attest cost status [--stage <stage>]
 `record` defaults: `run_id` minted, `token_count_source: reported`,
 `budget_cap_mcredits: none`, `price_table_version:
 widelai-2026-11-12`; `subject_fingerprint` copied from the stage
-attestation receipt (else the stage blob at HEAD); `attestation_ref` points
-at the stage attestation receipt when one exists, else `none`. Usage
+attestation receipt if its fingerprint is valid (else the stage blob at HEAD);
+`attestation_ref` defaults to the stage receipt only for a matching, valid
+fingerprint, else `none`. Usage
 numbers come from the caller — for provider runs, the provider-reported
 usage; `estimated` means the caller counted locally, by a method the
-caller defines (no local counting standard exists yet). Exit codes: `0`
-recorded/current, `1` write failure, `2` invalid usage.
+caller defines and may understate provider spend. For `record`, exit `0`
+means recorded, `1` write failure, `2` invalid usage. For `status`, exit `0`
+means the query completed: read stdout for the receipt state. Exit `2` means invalid usage or an unknown stage.
 
 ## Deferred
 
