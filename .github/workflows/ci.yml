@@ -34,13 +34,15 @@ jobs:
           - os: macos-latest
             shard: full
           - os: windows-latest
-            shard: 1/3
+            shard: 1/4
           - os: windows-latest
-            shard: 2/3
+            shard: 2/4
           - os: windows-latest
-            shard: 3/3
+            shard: 3/4
+          - os: windows-latest
+            shard: 4/4
     runs-on: ${{ matrix.os }}
-    # Ubuntu and Windows partition the C-sorted manifest across three isolated runners.
+    # Ubuntu uses three round-robin shards. Windows trials four measured weighted groups.
     # Local Linux shards measured under 9m; retain Ubuntu 25m and Windows' 100m headroom.
     # macOS measured 14m51s suite (TOTAL wall_s=891) plus post-job cleanup, exceeding 15m;
     # raised to 30m: run 40069912151 killed macos-full at 25m18s mid-suite with steady
@@ -78,13 +80,13 @@ jobs:
             export FLOW_SUITE_SHARD='${{ matrix.shard }}'
           fi
           if [ '${{ matrix.os }}' = windows-latest ]; then
-            export FLOW_SUITE_PIN_SYNC_RELEASE=1
+            export FLOW_SUITE_WINDOWS_WEIGHTED=1
           fi
           FLOW_RELEASE_TEST_GROUP=core bash tests/run_all.sh
         shell: bash
 
       - name: Run PowerShell installer suite (Windows only)
-        if: matrix.os == 'windows-latest' && matrix.shard == '1/3'
+        if: matrix.os == 'windows-latest' && matrix.shard == '1/4'
         run: |
           if (-not (Test-Path tests/test_install_safe_update.ps1)) {
             throw "Mandatory test suite tests/test_install_safe_update.ps1 is missing!"
