@@ -41,10 +41,16 @@ target_id: none
 command: repo:bin/semantic_owner.sh
 revision_oracle: none
 EOF
-  git -C "$SB" init -q
-  git -C "$SB" config user.email "t@example.com"
-  git -C "$SB" config user.name "T"
-  git -C "$SB" add -A && git -C "$SB" commit -qm init
+  # Do not pass a POSIX bracket path to Git for Windows or mask init failure.
+  if ! ( CDPATH= cd -P -- "$SB" &&
+    git init -q &&
+    git config user.email "t@example.com" &&
+    git config user.name "T" &&
+    git add -A && git commit -qm init &&
+    git rev-parse --verify HEAD >/dev/null ); then
+    printf 'FAIL: could not initialize Git fixture at %s\n' "$SB" >&2
+    exit 1
+  fi
   COST="$SB/.flow/attestations/cost/stage-05-contract.receipt"
 }
 

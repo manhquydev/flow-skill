@@ -81,11 +81,19 @@ _att_valid_actor() {
 }
 
 # ---------- git / state root ----------
-_att_git_ok() { command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; }
+# MSYS skips automatic path conversion for arguments containing [ or ].
+# Let Bash set the native Git process's cwd instead of handing it a POSIX -C.
+_att_git() {
+  case "${OSTYPE:-}" in
+    msys*|cygwin*) ( CDPATH= cd -P -- "$ROOT" && command git "$@" ) ;;
+    *) command git -C "$ROOT" "$@" ;;
+  esac
+}
+_att_git_ok() { command -v git >/dev/null 2>&1 && _att_git rev-parse --is-inside-work-tree >/dev/null 2>&1; }
 
 _att_object_format() {
   local f
-  f="$(git -C "$ROOT" rev-parse --show-object-format=storage 2>/dev/null || echo sha1)"
+  f="$(_att_git rev-parse --show-object-format=storage 2>/dev/null || echo sha1)"
   case "$f" in sha1|sha256) printf '%s' "$f" ;; *) printf 'sha1' ;; esac
 }
 
@@ -97,11 +105,11 @@ _att_oid_re() {
 }
 
 _att_full_commit() { # $1 rev -> full oid or empty
-  git -C "$ROOT" rev-parse --verify "${1}^{commit}" 2>/dev/null | tr -d '\r\n'
+  _att_git rev-parse --verify "${1}^{commit}" 2>/dev/null | tr -d '\r\n'
 }
 
 _att_is_ancestor() { # $1 possible-ancestor $2 descendant
-  git -C "$ROOT" merge-base --is-ancestor "$1" "$2" 2>/dev/null
+  _att_git merge-base --is-ancestor "$1" "$2" 2>/dev/null
 }
 
 _att_strip_git_env() {
@@ -115,15 +123,15 @@ _att_main_state_root() {
   _att_strip_git_env
   # Prefer path-format=absolute (git ≥2.31); fall back.
   local out
-  out="$(git -C "$root" rev-parse --path-format=absolute --git-dir --git-common-dir --show-toplevel 2>/dev/null)" || out=""
+  out="$(_att_git rev-parse --path-format=absolute --git-dir --git-common-dir --show-toplevel 2>/dev/null)" || out=""
   if [ -n "$out" ]; then
     git_dir="$(printf '%s\n' "$out" | sed -n '1p')"
     common_dir="$(printf '%s\n' "$out" | sed -n '2p')"
     worktree_top="$(printf '%s\n' "$out" | sed -n '3p')"
   else
-    git_dir="$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null || true)"
-    common_dir="$(git -C "$root" rev-parse --git-common-dir 2>/dev/null || true)"
-    worktree_top="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || true)"
+    git_dir="$(_att_git rev-parse --absolute-git-dir 2>/dev/null || true)"
+    common_dir="$(_att_git rev-parse --git-common-dir 2>/dev/null || true)"
+    worktree_top="$(_att_git rev-parse --show-toplevel 2>/dev/null || true)"
     case "$common_dir" in /*) : ;; "") : ;; *) common_dir="$(cd "$root" && cd "$common_dir" 2>/dev/null && pwd)" ;; esac
   fi
   if [ -z "$git_dir" ] || [ -z "$common_dir" ] || [ -z "$worktree_top" ]; then
@@ -139,7 +147,7 @@ _att_main_state_root() {
     # main, submodule, or separate-git-dir — do not translate
     printf '%s' "$rr"; return 0
   fi
-  main_top="$(git -C "$root" worktree list --porcelain 2>/dev/null | awk '/^worktree /{print substr($0,10); exit}')"
+  main_top="$(_att_git worktree list --porcelain 2>/dev/null | awk '/^worktree /{print substr($0,10); exit}')"
   main_top="$(printf '%s' "$main_top" | tr -d '\r')"
   if [ -z "$main_top" ] || [ ! -e "$main_top/.git" ]; then
     printf '%s' "$rr"; return 0
@@ -220,7 +228,7 @@ _att_subject_lock_name() { # kind subject_id
 # Allowed dirt: .flow/**, flow/.lock{,.d/**}, cards/C-*.md with projection==HEAD.
 _att_git_clean_for_attest() {
   local porcelain
-  porcelain="$(git -C "$ROOT" status --porcelain=v1 --untracked-files=all 2>/dev/null || echo FAIL)"
+  porcelain="$(_att_git status --porcelain=v1 --untracked-files=all 2>/dev/null || echo FAIL)"
   [ "$porcelain" = "FAIL" ] && return 1
   [ -z "$porcelain" ] && return 0
   local line path
@@ -248,9 +256,9 @@ EOF
 _att_card_projection_matches_head() {
   local rel="$1" tmp now old
   [ -f "$ROOT/$rel" ] || return 1
-  git -C "$ROOT" cat-file -e "HEAD:${rel}" 2>/dev/null || return 1
+  _att_git cat-file -e "HEAD:${rel}" 2>/dev/null || return 1
   tmp="$(mktemp 2>/dev/null || echo "${TMPDIR:-/tmp}/.att-proj.$$")"
-  if ! git -C "$ROOT" show "HEAD:${rel}" >"$tmp" 2>/dev/null; then
+  if ! _att_git show "HEAD:${rel}" >"$tmp" 2>/dev/null; then
     rm -f "$tmp"; return 1
   fi
   now="$(_att_card_contract_projection "$ROOT/$rel")"
@@ -356,21 +364,21 @@ _card_risk_validate() {
   local oid; oid="${ack#git:}"
   if ! printf '%s' "$oid" | grep -Eq "$(_att_oid_re)"; then echo "halt:ack-oid"; return 1; fi
   if ! _att_git_ok; then echo "halt:no-git"; return 1; fi
-  if ! git -C "$ROOT" cat-file -e "${oid}^{commit}" 2>/dev/null; then echo "halt:ack-missing-commit"; return 1; fi
+  if ! _att_git cat-file -e "${oid}^{commit}" 2>/dev/null; then echo "halt:ack-missing-commit"; return 1; fi
   local head; head="$(_att_full_commit HEAD)"
   if ! _att_is_ancestor "$oid" "$head"; then echo "halt:ack-not-ancestor"; return 1; fi
   local id; id="$(basename "$file" .md)"
   local prefix debt_blob line_no line author_mail exec_mail
-  prefix="$(git -C "$ROOT" rev-parse --show-prefix 2>/dev/null || true)"
-  debt_blob="$(git -C "$ROOT" show "${oid}:${prefix}DEBT.md" 2>/dev/null)" || { echo "halt:ack-no-debt"; return 1; }
+  prefix="$(_att_git rev-parse --show-prefix 2>/dev/null || true)"
+  debt_blob="$(_att_git show "${oid}:${prefix}DEBT.md" 2>/dev/null)" || { echo "halt:ack-no-debt"; return 1; }
   # exact open grammar
   line="$(printf '%s\n' "$debt_blob" | grep -nE "^- \[ \] DEBT: security-class ${id} --" || true)"
   if [ -z "$line" ]; then echo "halt:ack-debt-line"; return 1; fi
   if [ "$(printf '%s\n' "$line" | wc -l | tr -d ' ')" -ne 1 ]; then echo "halt:ack-debt-multi"; return 1; fi
   line_no="${line%%:*}"
-  author_mail="$(git -C "$ROOT" blame --line-porcelain "$oid" -L "${line_no},${line_no}" -- "${prefix}DEBT.md" 2>/dev/null \
+  author_mail="$(_att_git blame --line-porcelain "$oid" -L "${line_no},${line_no}" -- "${prefix}DEBT.md" 2>/dev/null \
     | awk '/^author-mail /{print $2; exit}' | tr -d '<>' | tr 'A-Z' 'a-z' | tr -d '\r')"
-  exec_mail="$(git -C "$ROOT" var GIT_AUTHOR_IDENT 2>/dev/null | sed -nE 's/.*<([^>]+)>.*/\1/p' | tr 'A-Z' 'a-z' | tr -d '\r')"
+  exec_mail="$(_att_git var GIT_AUTHOR_IDENT 2>/dev/null | sed -nE 's/.*<([^>]+)>.*/\1/p' | tr 'A-Z' 'a-z' | tr -d '\r')"
   if [ -z "$author_mail" ] || [ -z "$exec_mail" ]; then echo "halt:ack-identity-ambiguous"; return 1; fi
   if [ "$author_mail" = "$exec_mail" ]; then echo "halt:ack-same-identity"; return 1; fi
   echo "security-class"; return 0
@@ -393,7 +401,7 @@ _att_risk_fingerprint() {
   done
   local fmt oid
   fmt="$(_att_object_format)"
-  oid="$(printf '%s' "$body" | git -C "$ROOT" hash-object --stdin 2>/dev/null | tr -d '\r\n')"
+  oid="$(printf '%s' "$body" | _att_git hash-object --stdin 2>/dev/null | tr -d '\r\n')"
   [ -n "$oid" ] || oid="0"
   printf 'git-%s:%s' "$fmt" "$oid"
 }
@@ -436,31 +444,31 @@ _att_parse_kv_file() { # $1 path — sets _ATT_KV_<key> via eval-safe names only
 _att_owner_fingerprint() { # $1 owner path relative, $2 revision
   local rel="$1" rev="$2" cmd_path oracle_path mode blob o_mode o_blob body fmt oid owner_blob owner_mode
   cmd_path="${_ATT_KV_command#repo:}"
-  owner_blob="$(git -C "$ROOT" rev-parse "${rev}:${rel}" 2>/dev/null | tr -d '\r\n')" || return 1
-  owner_mode="$(git -C "$ROOT" ls-tree "$rev" -- "$rel" 2>/dev/null | awk '{print $1}' | head -1)"
-  blob="$(git -C "$ROOT" rev-parse "${rev}:${cmd_path}" 2>/dev/null | tr -d '\r\n')" || return 1
-  mode="$(git -C "$ROOT" ls-tree "$rev" -- "$cmd_path" 2>/dev/null | awk '{print $1}' | head -1)"
+  owner_blob="$(_att_git rev-parse "${rev}:${rel}" 2>/dev/null | tr -d '\r\n')" || return 1
+  owner_mode="$(_att_git ls-tree "$rev" -- "$rel" 2>/dev/null | awk '{print $1}' | head -1)"
+  blob="$(_att_git rev-parse "${rev}:${cmd_path}" 2>/dev/null | tr -d '\r\n')" || return 1
+  mode="$(_att_git ls-tree "$rev" -- "$cmd_path" 2>/dev/null | awk '{print $1}' | head -1)"
   body="owner=${rel}:${owner_mode}:${owner_blob}"$'\n'"cmd=${cmd_path}:${mode}:${blob}"$'\n'
   if [ "${_ATT_KV_revision_oracle}" != "none" ] && [ -n "${_ATT_KV_revision_oracle}" ]; then
     oracle_path="${_ATT_KV_revision_oracle#repo:}"
-    o_blob="$(git -C "$ROOT" rev-parse "${rev}:${oracle_path}" 2>/dev/null | tr -d '\r\n')" || return 1
-    o_mode="$(git -C "$ROOT" ls-tree "$rev" -- "$oracle_path" 2>/dev/null | awk '{print $1}' | head -1)"
+    o_blob="$(_att_git rev-parse "${rev}:${oracle_path}" 2>/dev/null | tr -d '\r\n')" || return 1
+    o_mode="$(_att_git ls-tree "$rev" -- "$oracle_path" 2>/dev/null | awk '{print $1}' | head -1)"
     body="${body}oracle=${oracle_path}:${o_mode}:${o_blob}"$'\n'
   fi
   body="${body}target=${_ATT_KV_target_id}"$'\n'"kind=${_ATT_KV_kind}"$'\n'
   fmt="$(_att_object_format)"
-  oid="$(printf '%s' "$body" | git -C "$ROOT" hash-object --stdin 2>/dev/null | tr -d '\r\n')"
+  oid="$(printf '%s' "$body" | _att_git hash-object --stdin 2>/dev/null | tr -d '\r\n')"
   printf 'git-%s:%s' "$fmt" "$oid"
 }
 
 # ---------- committed-blob execution ----------
-_att_path_mode_at_rev() { git -C "$ROOT" ls-tree "$1" -- "$2" 2>/dev/null | awk '{print $1}' | head -1; }
-_att_blob_at_rev() { git -C "$ROOT" rev-parse "${1}:${2}" 2>/dev/null | tr -d '\r\n'; }
+_att_path_mode_at_rev() { _att_git ls-tree "$1" -- "$2" 2>/dev/null | awk '{print $1}' | head -1; }
+_att_blob_at_rev() { _att_git rev-parse "${1}:${2}" 2>/dev/null | tr -d '\r\n'; }
 _att_blob_on_disk() {
   local f="$ROOT/$1"
   [ -f "$f" ] || return 1
   [ ! -L "$f" ] || return 1
-  git -C "$ROOT" hash-object -- "$f" 2>/dev/null | tr -d '\r\n'
+  _att_git hash-object -- "$1" 2>/dev/null | tr -d '\r\n'
 }
 _att_assert_committed_regular() {
   local rev="$1" rel="$2" mode blob disk
@@ -479,7 +487,7 @@ _att_materialize_blob_exec() {
   case "$mode" in 100644|100755) : ;; *) return 1 ;; esac
   blob="$(_att_blob_at_rev "$rev" "$rel")" || return 1
   tmp="$(mktemp 2>/dev/null || echo "${TMPDIR:-/tmp}/.att-exec.$$.$RANDOM")"
-  if ! git -C "$ROOT" cat-file blob "$blob" >"$tmp" 2>/dev/null; then
+  if ! _att_git cat-file blob "$blob" >"$tmp" 2>/dev/null; then
     rm -f "$tmp"; return 1
   fi
   chmod 700 "$tmp" 2>/dev/null || chmod +x "$tmp" 2>/dev/null || true
@@ -521,7 +529,7 @@ _att_card_contract_projection() { # $1 card file
 _att_stage_fingerprint() { # $1 stage $2 revision -> fp (also sets _ATT_LAST_FP)
   local stage="$1" rev="$2" path blob fmt
   path="flow/${stage}.md"
-  blob="$(git -C "$ROOT" rev-parse "${rev}:${path}" 2>/dev/null | tr -d '\r\n')" || return 1
+  blob="$(_att_git rev-parse "${rev}:${path}" 2>/dev/null | tr -d '\r\n')" || return 1
   fmt="$(_att_object_format)"
   _ATT_LAST_FP="$(printf 'git-%s:%s' "$fmt" "$blob")"
   printf '%s' "$_ATT_LAST_FP"
@@ -532,25 +540,25 @@ _att_card_semantic_fingerprint() { # $1 card file $2 base $3 head -> prints fp; 
   id="$(basename "$file" .md)"
   base="$(_att_full_commit "$base")" || return 1
   head="$(_att_full_commit "$head")" || return 1
-  tree="$(git -C "$ROOT" rev-parse "${head}^{tree}" 2>/dev/null | tr -d '\r\n')" || return 1
+  tree="$(_att_git rev-parse "${head}^{tree}" 2>/dev/null | tr -d '\r\n')" || return 1
   proj="$(_att_card_contract_projection "$file")"
   # changed paths base..head excluding card path.
   # Bash 3.2 + set -u: avoid `read st p rest` (unbound rest) and case R*|C* inside
   # command substitution (macOS /bin/bash syntax error). Use name-only only.
   path_manifest="$(
-    git -C "$ROOT" diff-tree -r --name-only "$base" "$head" 2>/dev/null \
+    _att_git diff-tree -r --name-only "$base" "$head" 2>/dev/null \
       | while IFS= read -r p || [ -n "$p" ]; do
           p="$(printf '%s' "$p" | tr -d '\r')"
           [ -z "$p" ] && continue
           [ "$p" = "cards/${id}.md" ] && continue
-          mode_oid="$(git -C "$ROOT" ls-tree "$head" -- "$p" 2>/dev/null | awk '{print $1" "$3}')"
+          mode_oid="$(_att_git ls-tree "$head" -- "$p" 2>/dev/null | awk '{print $1" "$3}')"
           [ -n "$mode_oid" ] || continue
           printf '%s %s\n' "$p" "$mode_oid"
         done | sort
   )"
   body="base=${base}"$'\n'"head=${head}"$'\n'"tree=${tree}"$'\n'"proj<<"$'\n'"${proj}"$'\n'">>"$'\n'"paths<<"$'\n'"${path_manifest}"$'\n'">>"$'\n'
   fmt="$(_att_object_format)"
-  oid="$(printf '%s' "$body" | git -C "$ROOT" hash-object --stdin 2>/dev/null | tr -d '\r\n')"
+  oid="$(printf '%s' "$body" | _att_git hash-object --stdin 2>/dev/null | tr -d '\r\n')"
   _ATT_SUBJ_BASE="$base"
   _ATT_SUBJ_REV="$head"
   _ATT_SUBJ_TREE="$tree"
@@ -691,7 +699,7 @@ revision_oracle_fingerprint: ${_ATT_W_revision_oracle_fingerprint}
 # Ledger: $(_att_dir)/chain.log, one line per minted receipt:
 #   v1 <seq> <prev_link> <link> <receipt_hash> <kind> <subject_type> <subject_id> <timestamp>
 # link = git hash-object --stdin of "prev_link\nreceipt_hash\nkind\nsubject_type\nsubject_id\ntimestamp".
-# receipt_hash = git hash-object --no-filters of the raw receipt file bytes:
+# receipt_hash = git hash-object --no-filters --stdin of the raw receipt file bytes:
 # filter-immune, so .gitattributes clean filters and CRLF normalization
 # cannot mask an edit (--stdin link hashes take no path, apply no filters).
 # Genesis prev_link is 40 zeroes. Chain verify (flow attest verify-chain)
@@ -710,7 +718,7 @@ _att_chain_append() { # $1 dest receipt path — returns 1 on failure; caller wa
   ledger="$(_att_chain_path)"
   kind="$_ATT_W_kind"; st="$_ATT_W_subject_type"; sid="$_ATT_W_subject_id"
   ts="$_ATT_W_timestamp"
-  rh="$(git -C "$ROOT" hash-object --no-filters "$dest" 2>/dev/null || true)"
+  rh="$(_att_git hash-object --no-filters --stdin 2>/dev/null <"$dest" || true)"
   [ -n "$rh" ] || return 1
   _att_lock_acquire "chain" || return 1
   seq=1; prev="0000000000000000000000000000000000000000"
@@ -727,7 +735,7 @@ _att_chain_append() { # $1 dest receipt path — returns 1 on failure; caller wa
     fi
   fi
   payload="$(printf '%s\n%s\n%s\n%s\n%s\n%s' "$prev" "$rh" "$kind" "$st" "$sid" "$ts")"
-  link="$(printf '%s\n' "$payload" | git -C "$ROOT" hash-object --stdin 2>/dev/null || true)"
+  link="$(printf '%s\n' "$payload" | _att_git hash-object --stdin 2>/dev/null || true)"
   if [ -z "$link" ]; then _att_lock_release "chain"; return 1; fi
   if ! printf 'v1 %s %s %s %s %s %s %s %s\n' "$seq" "$prev" "$link" "$rh" "$kind" "$st" "$sid" "$ts" >> "$ledger" 2>/dev/null; then
     _att_lock_release "chain"; return 1
@@ -754,7 +762,7 @@ _att_chain_verify() { # exit 0 OK, 1 BROKEN/MISMATCH/MISSING/UNTRACKED, 2 NO-LED
     [ "$seq" = "$n" ] || { echo "chain: BROKEN at line $n (seq $seq, expected $n)"; bad=1; break; }
     [ "$prev_f" = "$prev" ] || { echo "chain: BROKEN at line $n (prev link mismatch)"; bad=1; break; }
     payload="$(printf '%s\n%s\n%s\n%s\n%s\n%s' "$prev_f" "$rh" "$kind" "$st" "$sid" "$ts")"
-    expect="$(printf '%s\n' "$payload" | git -C "$ROOT" hash-object --stdin 2>/dev/null || true)"
+    expect="$(printf '%s\n' "$payload" | _att_git hash-object --stdin 2>/dev/null || true)"
     [ "$expect" = "$link" ] || { echo "chain: BROKEN at line $n (link mismatch)"; bad=1; break; }
     prev="$link"
   done < "$ledger"
@@ -777,7 +785,7 @@ _att_chain_verify() { # exit 0 OK, 1 BROKEN/MISMATCH/MISSING/UNTRACKED, 2 NO-LED
     rh="${5:-}"; kind="${6:-}"; st="${7:-}"; sid="${8:-}"
     path="$(_att_receipt_path "$kind" "$st" "$sid" 2>/dev/null || true)"
     if [ ! -f "$path" ]; then echo "chain: MISSING $path (ledger entry exists, receipt deleted)"; mismatch=1; break; fi
-    cur="$(git -C "$ROOT" hash-object --no-filters "$path" 2>/dev/null || true)"
+    cur="$(_att_git hash-object --no-filters --stdin 2>/dev/null <"$path" || true)"
     if [ "$cur" != "$rh" ]; then echo "chain: MISMATCH $path (receipt changed after last chained mint)"; mismatch=1; break; fi
   done < "$tmpf"
   if [ "$mismatch" -eq 0 ]; then
@@ -1405,7 +1413,7 @@ _att_result_code_str() {
 _att_hash_text() {
   local fmt oid
   fmt="$(_att_object_format)"
-  oid="$(printf '%s' "$1" | git -C "$ROOT" hash-object --stdin 2>/dev/null | tr -d '\r\n')"
+  oid="$(printf '%s' "$1" | _att_git hash-object --stdin 2>/dev/null | tr -d '\r\n')"
   printf 'git-%s:%s' "$fmt" "${oid:-0}"
 }
 
@@ -1458,7 +1466,7 @@ _att_receipt_status() { # $1 path -> current|missing|stale|invalid|red|blocked-a
         local proj_now proj_old tmpc
         proj_now="$(_att_card_contract_projection "$file")"
         tmpc="$(mktemp 2>/dev/null || echo "${TMPDIR:-/tmp}/.att-card.$$")"
-        if ! git -C "$ROOT" show "${_ATT_R_subject_revision}:cards/${_ATT_R_subject_id}.md" >"$tmpc" 2>/dev/null; then
+        if ! _att_git show "${_ATT_R_subject_revision}:cards/${_ATT_R_subject_id}.md" >"$tmpc" 2>/dev/null; then
           rm -f "$tmpc"; echo "stale"; return 1
         fi
         proj_old="$(_att_card_contract_projection "$tmpc")"
@@ -1502,14 +1510,14 @@ _att_card_paths_survive() { # base rev head cardid
     p="$(printf '%s' "$p" | tr -d '\r')"
     [ -z "$p" ] && continue
     case "$p" in "cards/${id}.md") continue ;; esac
-    mode_rev="$(git -C "$ROOT" ls-tree "$rev" -- "$p" 2>/dev/null | awk '{print $1}')"
-    oid_rev="$(git -C "$ROOT" ls-tree "$rev" -- "$p" 2>/dev/null | awk '{print $3}')"
-    mode_head="$(git -C "$ROOT" ls-tree "$head" -- "$p" 2>/dev/null | awk '{print $1}')"
-    oid_head="$(git -C "$ROOT" ls-tree "$head" -- "$p" 2>/dev/null | awk '{print $3}')"
+    mode_rev="$(_att_git ls-tree "$rev" -- "$p" 2>/dev/null | awk '{print $1}')"
+    oid_rev="$(_att_git ls-tree "$rev" -- "$p" 2>/dev/null | awk '{print $3}')"
+    mode_head="$(_att_git ls-tree "$head" -- "$p" 2>/dev/null | awk '{print $1}')"
+    oid_head="$(_att_git ls-tree "$head" -- "$p" 2>/dev/null | awk '{print $3}')"
     [ -n "$mode_rev" ] && [ -n "$oid_rev" ] || return 1
     [ "$mode_rev" = "$mode_head" ] && [ "$oid_rev" = "$oid_head" ] || return 1
   done <<EOF
-$(git -C "$ROOT" diff-tree -r --name-only "$base" "$rev" 2>/dev/null)
+$(_att_git diff-tree -r --name-only "$base" "$rev" 2>/dev/null)
 EOF
   return 0
 }
@@ -1578,7 +1586,7 @@ _att_parse_auto_file() {
 _att_auto_current_ok() {
   _att_git_ok || return 1
   local br head rfp cfp f rv
-  br="$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null | tr -d '\r')"
+  br="$(_att_git rev-parse --abbrev-ref HEAD 2>/dev/null | tr -d '\r')"
   [ "$br" = "$_ATT_A_integration_branch" ] || return 1
   [ "$br" != "HEAD" ] || return 1
   # risk set revalidation
@@ -1627,8 +1635,8 @@ _att_auto_is_enforcing() {
 _att_is_main_worktree() {
   _att_git_ok || return 1
   local git_dir common_dir
-  git_dir="$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null || true)"
-  common_dir="$(git -C "$ROOT" rev-parse --git-common-dir 2>/dev/null || true)"
+  git_dir="$(_att_git rev-parse --absolute-git-dir 2>/dev/null || true)"
+  common_dir="$(_att_git rev-parse --git-common-dir 2>/dev/null || true)"
   case "$common_dir" in /*) : ;; "") return 1 ;; *)
     common_dir="$(cd "$ROOT" && cd "$common_dir" 2>/dev/null && pwd)"
   ;; esac
@@ -1646,7 +1654,7 @@ _att_is_main_worktree() {
 }
 
 _att_main_worktree_path() {
-  git -C "$ROOT" worktree list --porcelain 2>/dev/null | awk '/^worktree /{print substr($0,10); exit}'
+  _att_git worktree list --porcelain 2>/dev/null | awk '/^worktree /{print substr($0,10); exit}'
 }
 
 # ---------- mint commands ----------
