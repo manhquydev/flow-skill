@@ -136,7 +136,7 @@ else
   echo "  SKIP [python unavailable: rollup assertion skipped]"
 fi
 echo "D2) v15 receipt upgrade: additive, nullable and safe to replay"
-if [ -n "$PY" ]; then
+if [ -n "$PY" ] && py_run --version >/dev/null 2>&1; then
   SB="$(mktemp -d)"
   py_run - "$PY_HARNESS" "$(py_path "$SB")" <<'PYMETA'
 import json
@@ -195,6 +195,8 @@ with sqlite3.connect(db) as con:
 PYMETA
   ck 0 $? "upgrade keeps v15 rows and log cursor, joins new cycles and safely replays"
   rm -rf "$SB"
+else
+  echo "  SKIP [python unavailable: v15 receipt upgrade assertion skipped]"
 fi
 
 echo "E) body text containing verify-command is ignored (only header frontmatter parsed)"
