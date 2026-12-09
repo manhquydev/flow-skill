@@ -196,11 +196,23 @@ SHIMD="$(mktemp -d)"
 realgit="$(command -v git)"
 cat > "$SHIMD/git" <<EOS
 #!/usr/bin/env bash
-case "\$*" in *.receipt*) exit 1;; esac
+is_receipt_hash() {
+  if [ "\${1:-}" = "-C" ]; then shift 2; fi
+  [ "\$#" -eq 3 ] && [ "\$1" = "hash-object" ] &&
+    [ "\$2" = "--no-filters" ] && [ "\$3" = "--stdin" ]
+}
+if is_receipt_hash "\$@"; then
+  printf '%s\n' 'receipt hash failed' >> "\$ATT_CHAIN_HASH_MARKER"
+  exit 1
+fi
 exec "$realgit" "\$@"
 EOS
 chmod +x "$SHIMD/git"
-out="$(PATH="$SHIMD:$PATH" bash "$RUN" attest semantic --stage 05-contract --revision HEAD --owner bin/owner_semantic_stage.txt 2>&1)"; ck 0 $? "mint succeeds despite hash failure"
+marker="$SHIMD/receipt-hash-called"
+out="$(PATH="$SHIMD:$PATH" ATT_CHAIN_HASH_MARKER="$marker" bash "$RUN" attest semantic --stage 05-contract --revision HEAD --owner bin/owner_semantic_stage.txt 2>&1)"; ck 0 $? "mint succeeds despite hash failure"
+[ -s "$marker" ]; ck 0 $? "receipt hash failure was injected"
+[ -s "$SB/.flow/attestations/semantic_gate/stage-05-contract.receipt" ]; ck 0 $? "receipt is written despite hash failure"
+[ ! -e "$SB/.flow/attestations/chain.log" ]; ck 0 $? "failed receipt hash does not append ledger"
 has "$out" 'WARNING: receipt chain append failed' "hash failure warning printed"
 rm -rf "$SB" "$SHIMD"
 
