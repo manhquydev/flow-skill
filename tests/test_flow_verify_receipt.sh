@@ -112,25 +112,93 @@ if [ -n "$PY" ] && py_run --version >/dev/null 2>&1; then
   FLOW_PROJECT_ROOT="$(py_path "$SB")" py_run "$PY_HARNESS" init >/dev/null 2>&1
   FLOW_PROJECT_ROOT="$(py_path "$SB")" py_run "$PY_HARNESS" rollup >/dev/null 2>&1
   q="$(py_run -c '
-import os, sqlite3, sys
+import json, os, sqlite3
 db = os.path.join(os.environ["FLOW_PROJECT_ROOT"], ".flow", "harness.db")
 con = sqlite3.connect(db)
-rows = con.execute("SELECT card, cmd, sha256, exit_code FROM verify_receipt WHERE card=\"C-001\" AND exit_code=0").fetchall()
+rows = con.execute("SELECT card, cmd, sha256, exit_code, epoch_s, cycle_id FROM verify_receipt WHERE card=\"C-001\" AND exit_code=0").fetchall()
 print(len(rows))
 if rows:
     r = rows[0]
     expected_rollup_sha = "e80a1dbbbe3f4db75e7edd14ac065e32632b08bb9e7ef8b09515b7cc2fbc7664" # sha256 of "receipt-rollup"
     ok = (r[2] == expected_rollup_sha) and ("receipt-rollup" in r[1])
     print("SHA-OK" if ok else "SHA-BAD: " + r[2])
+    with open(os.path.join(os.environ["FLOW_PROJECT_ROOT"], ".flow", "events.jsonl"), encoding="utf-8") as fh:
+        ev = next(o for o in map(json.loads, fh) if o.get("kind") == "verify-receipt")
+    print("META-OK" if r[4:] == (ev["epoch_s"], ev["cycle_id"]) and r[4] > 0 and r[5] else "META-BAD")
 else:
     print("SHA-NA")
 ' 2>&1)"
   ck 1 "$(printf '%s' "$q" | grep -c '^1$')" "rollup inserted a verify_receipt row"
   has "$q" "SHA-OK" "rolled-up sha256/cmd fields sane"
+  has "$q" "META-OK" "fresh rollup preserves epoch and cycle from real receipt"
   rm -rf "$SB"
 else
   echo "  SKIP [python unavailable: rollup assertion skipped]"
 fi
+echo "D2) v15 receipt upgrade: additive, nullable and safe to replay"
+if [ -n "$PY" ] && py_run --version >/dev/null 2>&1; then
+  SB="$(mktemp -d)"
+  py_run - "$PY_HARNESS" "$(py_path "$SB")" <<'PYMETA'
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+
+harness, root = sys.argv[1:]
+sys.path.insert(0, os.path.dirname(harness))
+import _db
+
+db = os.path.join(root, "v15.db")
+sink = os.path.join(root, "events.jsonl")
+receipt = dict(kind="verify-receipt", card="C-001", cmd="printf fixture", sha256="a"*64, exit_code=0)
+legacy = dict(receipt, epoch_s=100, cycle_id="cycle-old")
+modern = dict(receipt, epoch_s=123, cycle_id="cycle-new")
+malformed = dict(receipt, epoch_s=2**63, cycle_id={"unexpected": True})
+with open(sink, "w", encoding="utf-8") as fh:
+    for event in (legacy, dict(command="next", epoch_s=120, cycle_id="cycle-new"),
+                  modern, receipt, malformed, dict(receipt, epoch_s=0, cycle_id=chr(0xD800))):
+        fh.write(json.dumps(event) + "\n")
+
+# Build a real v15 DB with the original migrations and its existing rollup cursor.
+with sqlite3.connect(db) as con:
+    for version, path in _db._migrations():
+        if version <= 15:
+            with open(path, encoding="utf-8") as fh:
+                _db._apply_migration(con, fh.read())
+    key = os.path.normcase(os.path.realpath(sink))
+    con.execute("INSERT INTO verify_receipt(src,line_no,card,cmd,sha256,exit_code) VALUES (?,?,?,?,?,?)",
+                (key, 1, legacy["card"], legacy["cmd"], legacy["sha256"], legacy["exit_code"]))
+    con.execute("INSERT INTO rollup_cursor(src,last_line) VALUES (?,1)", (key,))
+
+def rollup():
+    out = subprocess.check_output([sys.executable, harness, "--db", db, "rollup", "--src", sink],
+                                  env=dict(os.environ, FLOW_PROJECT_ROOT=root, FLOW_HARNESS_BACKEND="python"))
+    return json.loads(out)
+
+assert rollup() == {"rolled": 5, "skipped": 0}
+assert rollup() == {"rolled": 0, "skipped": 0}
+with sqlite3.connect(db) as con:
+    assert con.execute("SELECT max(version) FROM schema_version").fetchone() == (16,)
+    assert con.execute("SELECT id,card,cmd,sha256,exit_code,epoch_s,cycle_id FROM verify_receipt "
+                       "WHERE line_no=1").fetchone() == (
+                           1, legacy["card"], legacy["cmd"], legacy["sha256"], 0, None, None)
+    assert con.execute("SELECT line_no,epoch_s,cycle_id FROM verify_receipt ORDER BY line_no").fetchall() == [
+        (1, None, None), (3, 123, "cycle-new"), (4, None, None), (5, None, None), (6, 0, None)]
+    assert con.execute("SELECT u.epoch_s,r.epoch_s FROM usage_event u JOIN verify_receipt r "
+                       "ON u.src=r.src AND u.cycle_id=r.cycle_id").fetchall() == [(120, 123)]
+    assert con.execute("SELECT last_line FROM rollup_cursor").fetchall() == [(6,)]
+    con.execute("DELETE FROM rollup_cursor")
+assert rollup() == {"rolled": 0, "skipped": 0}  # UNIQUE(src,line_no), even without the cursor
+with sqlite3.connect(db) as con:
+    assert con.execute("SELECT epoch_s,cycle_id FROM verify_receipt WHERE line_no=1").fetchone() == (None, None)
+PYMETA
+  ck 0 $? "upgrade keeps v15 rows and log cursor, joins new cycles and safely replays"
+  rm -rf "$SB"
+else
+  echo "  SKIP [python unavailable: v15 receipt upgrade assertion skipped]"
+fi
+
 echo "E) body text containing verify-command is ignored (only header frontmatter parsed)"
 mkcard ''
 cat << 'EOC' > "$SB/cards/C-001.md"

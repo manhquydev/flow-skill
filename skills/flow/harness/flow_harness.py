@@ -934,12 +934,26 @@ def cmd_rollup(con, a):
                 continue
             row = _coerce_event(o)
             if o.get("kind") == "verify-receipt":
-                # verify-receipt events carry a different column set (schema 015);
+                # verify-receipt events carry a different column set (migrations 015/016);
                 # they roll up into verify_receipt, not usage_event. Cursor and
                 # UNIQUE(src,line_no) idempotency are shared with the usage path.
-                vr = [src, n, o.get("card"), o.get("cmd"), o.get("sha256"), o.get("exit_code")]
+                # Optional metadata must not break ingestion of otherwise valid receipts.
+                epoch_s = o.get("epoch_s")
+                if type(epoch_s) is not int or not -(2**63) <= epoch_s < 2**63:
+                    epoch_s = None
+                cycle_id = o.get("cycle_id")
+                if isinstance(cycle_id, str):
+                    try:
+                        cycle_id.encode("utf-8")
+                    except UnicodeEncodeError:  # Escaped unpaired surrogates are not SQLite TEXT.
+                        cycle_id = None
+                else:
+                    cycle_id = None
+                vr = [src, n, o.get("card"), o.get("cmd"), o.get("sha256"), o.get("exit_code"),
+                      epoch_s, cycle_id]
                 c2 = con.execute(
-                    "INSERT OR IGNORE INTO verify_receipt (src,line_no,card,cmd,sha256,exit_code) VALUES (?,?,?,?,?,?)",
+                    "INSERT OR IGNORE INTO verify_receipt (src,line_no,card,cmd,sha256,exit_code,epoch_s,cycle_id) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
                     vr,
                 )
                 if c2.rowcount and c2.rowcount > 0:
