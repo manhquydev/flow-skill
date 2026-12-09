@@ -214,6 +214,83 @@ has "$out" "WARNING: card C-001 live receipt is red" "red live receipt triggers 
 no "$out" "card C-001 is already done" "does not report already done when live receipt is red"
 rm -rf "$SB"
 
+echo "M) handoff evidence: use actual current receipts, no writes or command execution"
+setup_repo
+base="$(git -C "$SB" rev-parse HEAD)"
+mkdir -p "$SB/src"; printf 'v1\n' > "$SB/src/app.py"
+# Put the metadata in the commit; the evidence view must still require both receipts.
+awk '{sub(/^status: todo$/, "status: done"); print}' "$SB/cards/C-001.md" > "$SB/card.tmp" &&
+  mv "$SB/card.tmp" "$SB/cards/C-001.md"
+git -C "$SB" add -A && git -C "$SB" commit -qm "app and done metadata"
+rev="$(git -C "$SB" rev-parse HEAD)"
+bash "$RUN" attest semantic --card C-001 --base "$base" --revision HEAD --owner bin/owner_card_semantic.txt >/dev/null
+ck 0 "$?" "fixture mints real semantic receipt"
+bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_card_live.txt >/dev/null
+ck 0 "$?" "fixture mints real live receipt"
+py="$(command -v python3 2>/dev/null || command -v python 2>/dev/null)"
+snaproot="$SB"
+if command -v cygpath >/dev/null 2>&1; then snaproot="$(cygpath -m "$SB")"; fi
+evidence_dump_state() {
+  "$py" - "$snaproot" <<'PYSNAPSHOT'
+import hashlib, json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+items = [(p.relative_to(root).as_posix(), hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None)
+         for p in root.rglob("*")]
+print(json.dumps(sorted(items)))
+PYSNAPSHOT
+}
+check_evidence() {
+  local status="$1" semantic="$2" live="$3" result="$4" out ok
+  # Enable normal logging for this command to prove the opt-in avoids all writes.
+  out="$(unset FLOW_LOG_DISABLE; bash "$RUN" handoff-evidence C-001)" || out=""
+  ok="$("$py" -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert set(d) == {"kind", "schema_version", "card_id", "revision", "card_state", "semantic", "live", "result"}
+assert (d["kind"], d["schema_version"], d["card_id"]) == ("card.handoff-evidence", 1, "C-001")
+assert [d[k] for k in ("revision","card_state","semantic","live","result")] == sys.argv[2:]
+print("PASS")
+' "$out" "$rev" "$status" "$semantic" "$live" "$result")"
+  ck PASS "$ok" "evidence distinguishes card=$status semantic=$semantic live=$live result=$result"
+}
+sr="$SB/.flow/attestations/semantic_gate/card-C-001.receipt"
+lr="$SB/.flow/attestations/live_verify/card-C-001.receipt"
+marker="$SB/.flow/attestations/live_verify/card-C-001.attempt"
+before="$(evidence_dump_state)" || exit 1
+check_evidence done pass pass verified
+after="$(evidence_dump_state)" || exit 1
+ck "$before" "$after" "evidence view leaves files, git index and usage sinks unchanged"
+# A foreign shell Git override must not change which project supplies the commit.
+GIT_DIR="$SB/not-a-repo" check_evidence done pass pass verified
+awk '{sub(/^status: done$/, "status: todo"); print}' "$SB/cards/C-001.md" > "$SB/card.tmp"
+mv "$SB/card.tmp" "$SB/cards/C-001.md"
+check_evidence not_done pass pass unverified
+git -C "$SB" restore -- cards/C-001.md
+
+
+# Receipt backups stay in ignored run state, not the card contract.
+cp "$sr" "$sr.save"; cp "$lr" "$lr.save"
+: > "$marker"
+check_evidence done pass interrupted unverified
+rm "$marker"
+rm "$lr"
+check_evidence done pass missing unverified
+cp "$lr.save" "$lr"
+awk '{sub(/^verdict: pass$/, "verdict: fail"); print}' "$lr.save" > "$lr"
+check_evidence done pass red unverified
+awk '{sub(/^subject_id: C-001$/, "subject_id: C-002"); print}' "$sr.save" > "$sr"
+cp "$lr.save" "$lr"
+check_evidence done invalid pass unverified
+awk '{sub(/^verdict: pass$/, "verdict: override"); print}' "$sr.save" > "$sr"
+check_evidence done override pass override
+cp "$sr.save" "$sr"
+printf '# touched\n' >> "$SB/src/app.py"
+git -C "$SB" add src/app.py && git -C "$SB" commit -qm "new revision"
+rev="$(git -C "$SB" rev-parse HEAD)"
+check_evidence done stale stale unverified
+rm -rf "$SB"
+
 
 echo
 echo "RESULT: $pass passed, $fail failed"

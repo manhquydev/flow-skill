@@ -84,6 +84,9 @@ _att_valid_actor() {
 # MSYS skips automatic path conversion for arguments containing [ or ].
 # Let Bash set the native Git process's cwd instead of handing it a POSIX -C.
 _att_git() {
+  if [ "${_ATT_GIT_READ_ONLY:-0}" = 1 ]; then
+    set -- -c core.fsmonitor=false -c core.untrackedCache=false "$@"
+  fi
   case "${OSTYPE:-}" in
     msys*|cygwin*) ( CDPATH= cd -P -- "$ROOT" && command git "$@" ) ;;
     *) command git -C "$ROOT" "$@" ;;
@@ -1419,9 +1422,17 @@ _att_hash_text() {
 
 # ---------- receipt currentness ----------
 _att_receipt_status() { # $1 path -> current|missing|stale|invalid|red|blocked-attempt
-  local path="$1"
+  local path="$1" expected_kind="${2:-}"
+  if [ -n "$expected_kind" ]; then
+    # Strict target binding for a machine consumer, without changing existing callers.
+    if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then echo "invalid"; return 1; fi
+  fi
   if [ ! -f "$path" ]; then echo "missing"; return 1; fi
   if ! _att_receipt_parse "$path"; then echo "invalid"; return 1; fi
+  if [ -n "$expected_kind" ] && { [ "$_ATT_R_kind" != "$expected_kind" ] ||
+     [ "$_ATT_R_subject_type" != "${3:-}" ] || [ "$_ATT_R_subject_id" != "${4:-}" ]; }; then
+    echo "invalid"; return 1
+  fi
   if [ "$_ATT_R_verdict" = "fail" ]; then echo "red"; return 1; fi
   # attempt marker for live
   if [ "$_ATT_R_kind" = "live_verify" ]; then
