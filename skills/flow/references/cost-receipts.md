@@ -145,7 +145,7 @@ numbers come from the caller — for provider runs, the provider-reported
 usage; `estimated` means the caller counted locally, by a method the
 caller defines and may understate provider spend. For `record`, exit `0`
 means recorded, `1` write failure, `2` invalid usage. For `status`, exit `0`
-means the query completed: read stdout for the receipt state.
+means the query completed: read stdout for the receipt state. Exit `2` means invalid usage or an unknown stage.
 
 ## Deferred
 

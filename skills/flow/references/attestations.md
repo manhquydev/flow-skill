@@ -296,7 +296,7 @@ flow attest semantic --card <id> --base <rev> --revision <rev> --owner <manifest
 flow attest live-verify <id> --revision <rev> --owner <manifest>
 flow attest status [<stage|card>]
 flow attest recover <C-NNN> --mark-failed
-flow attest cost record --stage <stage> [options]
+flow attest cost record --stage <stage> --model-id <id> --input-tokens <n> --output-tokens <n> [options]
 flow attest cost status [--stage <stage>]
 flow auto
 flow auto stop

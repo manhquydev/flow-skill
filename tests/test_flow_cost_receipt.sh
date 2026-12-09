@@ -18,7 +18,9 @@ sedi() { # $1 expr $2 file
 }
 
 setup_repo() {
-  SB="$(mktemp -d)"; export FLOW_PROJECT_ROOT="$SB"
+  SB="${1:-}"
+  [ -n "$SB" ] || SB="$(mktemp -d)"
+  export FLOW_PROJECT_ROOT="$SB"
   mkdir -p "$SB/flow" "$SB/cards" "$SB/bin"
   for s in 00-idea 00-inspect 01-research 02-scope 03-prd 04-adr 05-contract; do
     printf '# %s\n## Gate\n- [x] ok\n\ncontract body for %s\n' "$s" "$s" > "$SB/flow/$s.md"
@@ -302,15 +304,17 @@ rm -rf "$SB"
 
 echo "L) PR #115 review regression tests"
 # Keep this section portable to the system Bash 3.2 shipped with macOS.
-setup_repo
 TMP_COST_PARENT="$(mktemp -d)"
-mkdir -p "$TMP_COST_PARENT/cost"
-mv "$SB" "$TMP_COST_PARENT/cost/repo[1]"
-SB="$TMP_COST_PARENT/cost/repo[1]"; export FLOW_PROJECT_ROOT="$SB"
-COST="$SB/.flow/attestations/cost/stage-05-contract.receipt"
-bash "$RUN" attest semantic --stage 05-contract --revision HEAD --owner bin/owner_semantic_stage.txt >/dev/null 2>&1
-bash "$RUN" attest cost record --stage 05-contract --model-id claude-sonnet-5.5 --input-tokens 1 --output-tokens 1 >/dev/null 2>&1
-bash "$RUN" attest verify-chain >/dev/null 2>&1; ck 0 $? "literal brackets and parent /cost/ preserve valid chain"
+setup_repo "$TMP_COST_PARENT/cost/repo[1]"
+out="$(bash "$RUN" attest semantic --stage 05-contract --revision HEAD --owner bin/owner_semantic_stage.txt 2>&1)"; rc=$?
+ck 0 "$rc" "mint semantic receipt in literal bracket path"
+[ "$rc" -eq 0 ] || printf '%s\n' "$out"
+out="$(bash "$RUN" attest cost record --stage 05-contract --model-id claude-sonnet-5.5 --input-tokens 1 --output-tokens 1 2>&1)"; rc=$?
+ck 0 "$rc" "record cost receipt in literal bracket path"
+[ "$rc" -eq 0 ] || printf '%s\n' "$out"
+out="$(bash "$RUN" attest verify-chain 2>&1)"; rc=$?
+ck 0 "$rc" "literal brackets and parent /cost/ preserve valid chain"
+[ "$rc" -eq 0 ] || printf '%s\n' "$out"
 mkdir -p "$SB/.flow/attestations/semantic_gate"
 printf 'untracked\n' > "$SB/.flow/attestations/semantic_gate/untracked.receipt"
 out="$(bash "$RUN" attest verify-chain 2>&1)"; rc=$?
