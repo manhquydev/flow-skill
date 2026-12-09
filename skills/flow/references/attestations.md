@@ -284,8 +284,7 @@ Bash mirrors Python `_db.default_db_path`:
 1. Explicit `FLOW_PROJECT_ROOT` is project root.
 2. Resolve Git worktree top + first/main worktree.
 3. Linked worktree subpath → equivalent main-worktree subpath.
-4. Submodule / `--separate-git-dir` ambiguity → current root + local receipts
-   warning; never place `.flow` inside Git internals.
+4. Submodule / `--separate-git-dir`: warn, keep receipts local, outside Git internals.
 5. No Python required.
 
 ## CLI surface
