@@ -221,12 +221,21 @@ mkdir -p "$SB/src"; printf 'v1\n' > "$SB/src/app.py"
 # Put the metadata in the commit; the evidence view must still require both receipts.
 awk '{sub(/^status: todo$/, "status: done"); print}' "$SB/cards/C-001.md" > "$SB/card.tmp" &&
   mv "$SB/card.tmp" "$SB/cards/C-001.md"
+# Observe benign fixture calls, without altering their outputs.
+for program in semantic_owner live_probe live_oracle; do
+  f="$SB/bin/$program.sh"
+  { head -1 "$f"; printf '%s\n' ': >> "${FLOW_PROJECT_ROOT:?}/.flow/fixture-ran"'; tail -n +2 "$f"; } > "$f.tmp"
+  cat "$f.tmp" > "$f"; rm "$f.tmp"
+done
+printf "bin/owner_card_live.txt text eol=crlf\n" > "$SB/.gitattributes"
 git -C "$SB" add -A && git -C "$SB" commit -qm "app and done metadata"
 rev="$(git -C "$SB" rev-parse HEAD)"
 bash "$RUN" attest semantic --card C-001 --base "$base" --revision HEAD --owner bin/owner_card_semantic.txt >/dev/null
 ck 0 "$?" "fixture mints real semantic receipt"
 bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_card_live.txt >/dev/null
 ck 0 "$?" "fixture mints real live receipt"
+ck yes "$(test ! -f "$SB/.flow/fixture-ran" || printf yes)" "mint exercises a real fixture sentinel"
+rm -f "$SB/.flow/fixture-ran"
 py="$(command -v python3 2>/dev/null || command -v python 2>/dev/null)"
 snaproot="$SB"
 if command -v cygpath >/dev/null 2>&1; then snaproot="$(cygpath -m "$SB")"; fi
@@ -242,6 +251,7 @@ PYSNAPSHOT
 }
 check_evidence() {
   local status="$1" semantic="$2" live="$3" result="$4" out ok
+  local expected_rev="${5:-$rev}"
   # Enable normal logging for this command to prove the opt-in avoids all writes.
   out="$(unset FLOW_LOG_DISABLE; bash "$RUN" handoff-evidence C-001)" || out=""
   ok="$("$py" -c '
@@ -249,9 +259,9 @@ import json, sys
 d = json.loads(sys.argv[1])
 assert set(d) == {"kind", "schema_version", "card_id", "revision", "card_state", "semantic", "live", "result"}
 assert (d["kind"], d["schema_version"], d["card_id"]) == ("card.handoff-evidence", 1, "C-001")
-assert [d[k] for k in ("revision","card_state","semantic","live","result")] == sys.argv[2:]
+assert [d[k] for k in ("revision","card_state","semantic","live","result")] == [(None if sys.argv[2] == "null" else sys.argv[2]), *sys.argv[3:]], d
 print("PASS")
-' "$out" "$rev" "$status" "$semantic" "$live" "$result")"
+' "$out" "$expected_rev" "$status" "$semantic" "$live" "$result")"
   ck PASS "$ok" "evidence distinguishes card=$status semantic=$semantic live=$live result=$result"
 }
 sr="$SB/.flow/attestations/semantic_gate/card-C-001.receipt"
@@ -263,6 +273,49 @@ after="$(evidence_dump_state)" || exit 1
 ck "$before" "$after" "evidence view leaves files, git index and usage sinks unchanged"
 # A foreign shell Git override must not change which project supplies the commit.
 GIT_DIR="$SB/not-a-repo" check_evidence done pass pass verified
+ck "" "$(test ! -f "$SB/.flow/fixture-ran" || printf yes)" "receipt observation does not execute fixture commands"
+
+git -C "$SB" config filter.fixture.clean cat
+check_evidence done unknown unknown unverified
+git -C "$SB" config --unset filter.fixture.clean
+
+awk '{sub(/\r$/, ""); printf "%s\r\n", $0}' "$SB/bin/owner_card_live.txt" > "$SB/.flow/fixture-crlf"
+cat "$SB/.flow/fixture-crlf" > "$SB/bin/owner_card_live.txt"
+# Model an already checked-out CRLF file, not an unrefreshed stat-cache edit.
+git -C "$SB" add -- bin/owner_card_live.txt
+ck "" "$(git -C "$SB" diff --cached --name-only)" "CRLF normalizes to unchanged tracked bytes"
+check_evidence done pass pass verified
+git -C "$SB" restore --worktree -- bin/owner_card_live.txt
+
+# Benign tracked edit after the last receipt-time status returns.
+real_git="$(command -v git)"
+gitshim="$(mktemp -d)"
+cat > "$gitshim/git" <<'EOS'
+#!/usr/bin/env bash
+case " $* " in
+  *' status --porcelain=v1 '*)
+    n=0
+    if [ -f "$FLOW_PROJECT_ROOT/.flow/test-status-count" ]; then read -r n < "$FLOW_PROJECT_ROOT/.flow/test-status-count"; fi
+    n=$((n+1)); printf '%s\n' "$n" > "$FLOW_PROJECT_ROOT/.flow/test-status-count"
+    "$REAL_GIT" "$@"; rc=$?
+    if [ "$n" -eq 3 ]; then printf 'changed\n' >> "$FLOW_PROJECT_ROOT/src/app.py"; fi
+    exit "$rc" ;;
+esac
+exec "$REAL_GIT" "$@"
+EOS
+chmod +x "$gitshim/git"
+PATH="$gitshim:$PATH" REAL_GIT="$real_git" check_evidence unknown unknown unknown changed null
+ck 4 "$(cat "$SB/.flow/test-status-count")" "observations bracket both receipt checks"
+git -C "$SB" restore -- src/app.py
+rm -rf "$gitshim"
+
+bash "$RUN" handoff-evidence C-1 >/dev/null 2>&1
+ck 2 "$?" "reject short noncanonical ID with usage exit"
+cp "$SB/cards/C-001.md" "$SB/cards/C-1000.md"
+large="$(bash "$RUN" handoff-evidence C-1000)"
+has "$large" '"card_id":"C-1000"' "supports a canonical four-digit card ID"
+rm "$SB/cards/C-1000.md"
+
 awk '{sub(/^status: done$/, "status: todo"); print}' "$SB/cards/C-001.md" > "$SB/card.tmp"
 mv "$SB/card.tmp" "$SB/cards/C-001.md"
 check_evidence not_done pass pass unverified

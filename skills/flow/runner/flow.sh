@@ -1524,8 +1524,16 @@ _card_evidence_input() { # path -> local comparison token, never printed to call
   if [ ! -f "$1" ]; then printf 'invalid'; return; fi
   _att_git hash-object --no-filters --stdin 2>/dev/null < "$1" || printf 'unreadable'
 }
-_card_evidence_receipt() { # path kind card-id -> finite output vocabulary
+_card_evidence_receipt() { # path kind card-id worktree-state -> finite output vocabulary
   local state
+  if [ "$4" = unsupported ]; then
+    case "$(_card_evidence_input "$1")" in
+      missing) printf missing ;;
+      invalid) printf invalid ;;
+      *) printf unknown ;;
+    esac
+    return
+  fi
   state="$(
     if _att_receipt_status "$1" "$2" card "$3"; then
       printf '%s\n' "$_ATT_R_verdict"
@@ -1540,11 +1548,17 @@ _card_evidence_receipt() { # path kind card-id -> finite output vocabulary
     *) printf 'invalid' ;;
   esac
 }
+_card_evidence_worktree() {
+  if ! _att_git_passive_config; then printf unsupported
+  elif _att_git_clean_for_attest; then printf clean
+  else printf unverified; fi
+}
+
 cmd_handoff_evidence() (
   # Subshell isolates read-only Git/diagnostic flags from every existing verb.
-  local id="${1:-}" file sp lp ap head head_json='null' card_state semantic live result=unverified before after
-  if [ "$#" -ne 1 ] || ! [[ "$id" =~ ^C-[0-9]+$ ]]; then
-    printf 'usage: flow handoff-evidence C-NNN\n' >&2
+  local id="${1:-}" file sp lp ap head head_json='null' card_state semantic live result=unverified before after wt_before wt_after
+  if [ "$#" -ne 1 ] || ! [[ "$id" =~ ^C-([0-9]{3}|[1-9][0-9]{3,})$ ]]; then
+    printf 'usage: flow handoff-evidence C-NNN (canonical card ID)\n' >&2
     return 2
   fi
   local _ATT_GIT_READ_ONLY=1
@@ -1560,6 +1574,7 @@ cmd_handoff_evidence() (
   ap="$(_att_attempt_path "$id")" || return 1
   head="$(_att_full_commit HEAD)"
   before="$(_card_evidence_input "$file"):$(_card_evidence_input "$sp"):$(_card_evidence_input "$lp")"
+  wt_before="$(_card_evidence_worktree)"
   card_state="$(awk '
     /^status:/ { n++; line=$0; sub(/\r$/, "", line); sub(/[ \t]+$/, "", line) }
     END {
@@ -1569,18 +1584,19 @@ cmd_handoff_evidence() (
     }' "$file" 2>/dev/null)" || card_state=unknown
   card_state="$(printf '%s' "$card_state" | tr -d '\r')"
   case "$card_state" in done|not_done|unknown) ;; *) card_state=unknown ;; esac
-  semantic="$(_card_evidence_receipt "$sp" semantic_gate "$id")"
+  semantic="$(_card_evidence_receipt "$sp" semantic_gate "$id" "$wt_before")"
   if [ -e "$ap" ] || [ -L "$ap" ]; then live=interrupted
-  else live="$(_card_evidence_receipt "$lp" live_verify "$id")"; fi
+  else live="$(_card_evidence_receipt "$lp" live_verify "$id" "$wt_before")"; fi
+  wt_after="$(_card_evidence_worktree)"
   after="$(_card_evidence_input "$file"):$(_card_evidence_input "$sp"):$(_card_evidence_input "$lp")"
   if [ -e "$ap" ] || [ -L "$ap" ]; then live=interrupted; fi
-  if [ "$head" != "$(_att_full_commit HEAD)" ] || [ "$before" != "$after" ]; then
+  if [ "$head" != "$(_att_full_commit HEAD)" ] || [ "$before" != "$after" ] || [ "$wt_before" != "$wt_after" ]; then
     card_state=unknown; semantic=unknown; live=unknown; result=changed
   elif [[ "$before" == *unreadable* ]]; then
     result=unverified
   elif [[ "$head" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
     head_json="\"$head\""
-    if [ "$card_state" = done ] && [ "$live" = pass ]; then
+    if [ "$wt_before" = clean ] && [ "$card_state" = done ] && [ "$live" = pass ]; then
       case "$semantic" in pass) result=verified ;; override) result=override ;; esac
     fi
   fi

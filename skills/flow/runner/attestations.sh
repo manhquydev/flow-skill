@@ -85,12 +85,30 @@ _att_valid_actor() {
 # Let Bash set the native Git process's cwd instead of handing it a POSIX -C.
 _att_git() {
   if [ "${_ATT_GIT_READ_ONLY:-0}" = 1 ]; then
+    case "$1" in
+      status|hash-object)
+        # Raw stdin hashes cannot apply attributes. Check config immediately
+        # before operations that may use path attributes or inspect submodules.
+        if [ "$1" != hash-object ] || [ "${2:-}" != --no-filters ]; then
+          _att_git_passive_config || return 1
+        fi
+        ;;
+    esac
     set -- -c core.fsmonitor=false -c core.untrackedCache=false "$@"
   fi
   case "${OSTYPE:-}" in
     msys*|cygwin*) ( CDPATH= cd -P -- "$ROOT" && command git "$@" ) ;;
     *) command git -C "$ROOT" "$@" ;;
   esac
+}
+_att_git_passive_config() {
+  local rc=0 index
+  # Ignore values: they can be commands and must not be consumed as data.
+  _att_git config --includes --name-only --get-regexp '^filter\..*\.(clean|process|smudge)$' >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 1 ] || return 1
+  # A submodule may have its own filters and configuration; do not inspect it.
+  index="$(_att_git ls-files --stage 2>/dev/null)" || return 1
+  case $'\n'"$index" in *$'\n160000 '*) return 1 ;; esac
 }
 _att_git_ok() { command -v git >/dev/null 2>&1 && _att_git rev-parse --is-inside-work-tree >/dev/null 2>&1; }
 
@@ -1421,6 +1439,15 @@ _att_hash_text() {
 }
 
 # ---------- receipt currentness ----------
+_att_receipt_card_file() {
+  if [ -n "$2" ]; then
+    # The strict caller already validated a canonical ID. Do not convert it
+    # through the legacy arithmetic resolver (which can overflow).
+    printf '%s/%s.md' "$CARDS_DIR" "$1"
+  else
+    resolve_card_file "$1"
+  fi
+}
 _att_receipt_status() { # $1 path -> current|missing|stale|invalid|red|blocked-attempt
   local path="$1" expected_kind="${2:-}"
   if [ -n "$expected_kind" ]; then
@@ -1459,7 +1486,7 @@ _att_receipt_status() { # $1 path -> current|missing|stale|invalid|red|blocked-a
       if ! _att_require_clean_for_consume; then echo "stale"; return 1; fi
       ;;
     semantic_gate:card)
-      local file; file="$(resolve_card_file "$_ATT_R_subject_id")"
+      local file; file="$(_att_receipt_card_file "$_ATT_R_subject_id" "$expected_kind")"
       [ -f "$file" ] || { echo "stale"; return 1; }
       local head; head="$(_att_full_commit HEAD)"
       [ -n "$head" ] && [ -n "$_ATT_R_subject_revision" ] && [ -n "$_ATT_R_subject_base" ] || { echo "stale"; return 1; }
@@ -1493,7 +1520,7 @@ _att_receipt_status() { # $1 path -> current|missing|stale|invalid|red|blocked-a
       [ "$_ATT_R_verdict" = "pass" ] || { echo "red"; return 1; }
       local head file proj cur_fp ofp_now owner_rel
       head="$(_att_full_commit HEAD)"
-      file="$(resolve_card_file "$_ATT_R_subject_id")"
+      file="$(_att_receipt_card_file "$_ATT_R_subject_id" "$expected_kind")"
       [ -f "$file" ] || { echo "stale"; return 1; }
       [ -n "$_ATT_R_subject_revision" ] || { echo "stale"; return 1; }
       [ "$_ATT_R_subject_revision" = "$head" ] || { echo "stale"; return 1; }
