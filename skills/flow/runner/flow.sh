@@ -1557,7 +1557,7 @@ _card_evidence_worktree() {
 cmd_handoff_evidence() (
   # Subshell isolates read-only Git/diagnostic flags from every existing verb.
   local id="${1:-}" file sp lp ap head head_json='null' card_state semantic live result=unverified before after wt_before wt_after
-  if [ "$#" -ne 1 ] || ! [[ "$id" =~ ^C-([0-9]{3}|[1-9][0-9]{3,})$ ]]; then
+  if [ "$#" -ne 1 ] || ! [[ "$id" =~ ^C-[0-9]{3}$ ]]; then
     printf 'usage: flow handoff-evidence C-NNN (canonical card ID)\n' >&2
     return 2
   fi

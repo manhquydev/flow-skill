@@ -21,6 +21,13 @@ setup_repo() {
   SB="$(mktemp -d)"; export FLOW_PROJECT_ROOT="$SB"
   export HOME="$SB/home"
   mkdir -p "$SB/home" "$SB/flow" "$SB/cards" "$SB/bin"
+  # Positive receipts are defined against a scratch Git installation. HOME alone
+  # does not isolate inherited system filters (e.g. Git LFS on hosted runners).
+  # The evidence test below also opts back into a synthetic system filter.
+  local test_cfg="$SB/home/test.gitconfig"
+  if command -v cygpath >/dev/null 2>&1; then test_cfg="$(cygpath -m "$test_cfg")"; fi
+  export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$test_cfg"
+  unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
   for s in 00-idea 01-research 02-scope 03-prd 04-adr 05-contract; do
     printf '# %s\n## Gate\n- [x] ok\n\nbody for %s\n' "$s" "$s" > "$SB/flow/$s.md"
   done
@@ -279,6 +286,15 @@ git -C "$SB" config filter.fixture.clean cat
 check_evidence done unknown unknown unverified
 git -C "$SB" config --unset filter.fixture.clean
 
+# A system driver is visible even with a clean repo and private HOME.
+# The test does not set any filter attribute or run the configured filter.
+system_cfg="$SB/.flow/test-system.gitconfig"
+git config --file "$system_cfg" filter.fixture.clean cat
+if command -v cygpath >/dev/null 2>&1; then system_cfg="$(cygpath -m "$system_cfg")"; fi
+GIT_CONFIG_NOSYSTEM=0 GIT_CONFIG_SYSTEM="$system_cfg" check_evidence done unknown unknown unverified
+rm -f "$system_cfg"
+check_evidence done pass pass verified
+
 awk '{sub(/\r$/, ""); printf "%s\r\n", $0}' "$SB/bin/owner_card_live.txt" > "$SB/.flow/fixture-crlf"
 cat "$SB/.flow/fixture-crlf" > "$SB/bin/owner_card_live.txt"
 # Model an already checked-out CRLF file, not an unrefreshed stat-cache edit.
@@ -312,8 +328,8 @@ rm -rf "$gitshim"
 bash "$RUN" handoff-evidence C-1 >/dev/null 2>&1
 ck 2 "$?" "reject short noncanonical ID with usage exit"
 cp "$SB/cards/C-001.md" "$SB/cards/C-1000.md"
-large="$(bash "$RUN" handoff-evidence C-1000)"
-has "$large" '"card_id":"C-1000"' "supports a canonical four-digit card ID"
+bash "$RUN" handoff-evidence C-1000 >/dev/null 2>&1
+ck 2 "$?" "reject ID outside the v1 receipt contract even when the card exists"
 rm "$SB/cards/C-1000.md"
 
 awk '{sub(/^status: done$/, "status: todo"); print}' "$SB/cards/C-001.md" > "$SB/card.tmp"
