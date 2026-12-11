@@ -1,0 +1,21 @@
+name: Diagnostic only - macOS receipt K-K2
+on:
+  push:
+    branches: [dot/diag-receipt-k-20261211]
+    paths: [.github/workflows/diag-receipt-k-20261211.yml]
+permissions:
+  contents: read
+jobs:
+  receipt-k-k2:
+    runs-on: macos-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.x'
+      - name: Run K and K2 only on pinned master source
+        run: bash scripts/diag-receipt-k-20261211.sh
+        shell: bash
