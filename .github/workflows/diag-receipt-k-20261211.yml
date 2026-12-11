@@ -16,6 +16,6 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.x'
-      - name: Run K and K2 only on pinned master source
-        run: bash scripts/diag-receipt-k-20261211.sh
+      - name: Run one complete verify-receipt suite on pinned master source
+        run: bash scripts/diag-receipt-k-20261211-full.sh
         shell: bash
