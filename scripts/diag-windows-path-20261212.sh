@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Offline runtime diagnostic. Run using each distribution's original Bash.
+# No FlowSkill eval/auth commands, network calls, raw PATH or inherited output.
+set -u
+LC_ALL=C
+export LC_ALL
+origin="$(type -P bash)" || exit 2
+dir="$(mktemp -d)" || exit 2
+trap 'rm -rf -- "$dir"' EXIT
+normal=1
+"$origin" --noprofile --norc -c 'builtin true' >/dev/null 2>&1 && normal=0
+printf 'probe_v1\n'
+printf 'host=%s\n' "$(uname -s)"
+printf 'bash_version=%s\n' "$BASH_VERSION"
+git --version 2>/dev/null || :
+printf 'unrestricted_bash_rc=%d\n' "$normal"
+copy_fail=0
+# Match existing no-timeout fixtures; count failures without logging individual paths.
+for d in /usr/bin /bin; do
+  [ -d "$d" ] || continue
+  for f in "$d"/*; do
+    [ -e "$f" ] || continue
+    b="$(basename "$f")"
+    case "$b" in timeout|timeout.exe|gtimeout|gtimeout.exe) continue ;; esac
+    [ -e "$dir/$b" ] || ln -s "$f" "$dir/$b" 2>/dev/null || cp "$f" "$dir/$b" 2>/dev/null || copy_fail=$((copy_fail + 1))
+  done
+done
+printf 'fixture_copy_fail_count=%d\n' "$copy_fail"
+present=0; [ ! -e "$dir/bash" ] && [ ! -e "$dir/bash.exe" ] || present=1
+resolved=0; PATH="$dir" command -v bash >/dev/null 2>&1 && resolved=1
+printf 'fixture_bash_present=%d\nfixture_bash_resolved=%d\n' "$present" "$resolved"
+absolute_rc=0; PATH="$dir" "$origin" --noprofile --norc -c 'builtin true' >/dev/null 2>&1 || absolute_rc=$?
+bare_rc=0; PATH="$dir" bash --noprofile --norc -c 'builtin true' >/dev/null 2>&1 || bare_rc=$?
+printf 'isolated_original_bash_rc=%d\nisolated_fixture_bash_rc=%d\n' "$absolute_rc" "$bare_rc"
+for tool in dirname sed uname timeout gtimeout; do
+  rc=0
+  PATH="$dir" "$origin" --noprofile --norc -c 'command -v "$1" >/dev/null' probe "$tool" >/dev/null 2>&1 || rc=$?
+  printf 'lookup_%s_rc=%d\n' "$tool" "$rc"
+done
+printf 'execution_checks_v2\n'
+entry_kind=absent
+for entry in "$dir/bash" "$dir/bash.exe"; do
+  if [ -L "$entry" ]; then entry_kind=link; break; fi
+  if [ -f "$entry" ]; then entry_kind=file; break; fi
+done
+printf 'fixture_bash_entry_kind=%s\n' "$entry_kind"
+if [ "$bare_rc" -ne 0 ] || [ "$absolute_rc" -ne 0 ]; then
+  if [ "$entry_kind" = absent ]; then printf 'fixture_entry_exec_rc=not_run\n'; else
+    entry_rc=0; PATH="$dir" "$entry" --noprofile --norc -c 'builtin true' >/dev/null 2>&1 || entry_rc=$?
+    printf 'fixture_entry_exec_rc=%d\n' "$entry_rc"
+  fi
+  exit 0
+fi
+dir_rc=0
+dot="$(PATH="$dir" "$origin" --noprofile --norc -c 'dirname ./sentinel' 2>/dev/null)" || dir_rc=$?
+dot_ok=0; [ "$dot" = "." ] && dot_ok=1
+printf 'dirname_execution_rc=%d\ndirname_expected_output=%d\n' "$dir_rc" "$dot_ok"
+[ "$dir_rc" -eq 0 ] && [ "$dot_ok" -eq 1 ] || exit 0
+test "$#" -eq 1 && test -f "$1" || { printf 'doctor_rc=not_run\n'; exit 0; }
+if PATH="$dir" command -v timeout >/dev/null 2>&1 || PATH="$dir" command -v gtimeout >/dev/null 2>&1; then
+  printf 'doctor_rc=not_run_hidden_tools_resolved\n'
+  exit 0
+fi
+proj="$dir/project"
+mkdir "$proj" || exit 2
+doctor_rc=0
+doctor_output="$(HOME="$proj" FLOW_GLOBAL_KB="$proj" FLOW_PROJECT_ROOT="$proj" PATH="$dir" bash "$1" doctor 2>&1)" || doctor_rc=$?
+match=0
+while IFS= read -r line; do
+  case "$line" in *"timeout:   partial"*) match=1 ;; esac
+done <<< "$doctor_output"
+printf 'doctor_rc=%d\ndoctor_timeout_partial=%d\n' "$doctor_rc" "$match"
