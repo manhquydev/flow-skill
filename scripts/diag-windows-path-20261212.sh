@@ -2,9 +2,14 @@
 # Offline runtime diagnostic. Run using each distribution's original Bash.
 # No FlowSkill eval/auth commands, network calls, raw PATH or inherited output.
 set -u
+fixture_forward_tool() { # destination, command name, original executable
+  printf '#!/bin/bash\nexec %q "$@"\n' "$3" > "$1/$2"
+  chmod +x "$1/$2"
+}
 LC_ALL=C
 export LC_ALL
 origin="$(type -P bash)" || exit 2
+original_dirname="$(type -P dirname)" || exit 2
 dir="$(mktemp -d)" || exit 2
 trap 'rm -rf -- "$dir"' EXIT
 normal=1
@@ -60,6 +65,31 @@ PATH="$dir" "$origin" --noprofile --norc -c '
 ' >/dev/null 2>&1 || hidden_rc=$?
 printf 'original_child_hidden_tools_rc=%d\n' "$hidden_rc"
 [ "$hidden_rc" -eq 0 ] || exit 0
+mkdir "$dir/project" || exit 2
+printf 'child_shell_checks_v1\n'
+sh_rc=0; sh_marker="$(PATH="$dir" "$origin" -c 'sh -c "printf probe_sh_ok"' 2>/dev/null)" || sh_rc=$?
+sh_ok=0; [ "$sh_marker" = probe_sh_ok ] && sh_ok=1
+printf 'bare_sh_rc=%d\nbare_sh_marker=%d\n' "$sh_rc" "$sh_ok"
+child="$dir/project/env-bash-probe"
+printf '%s\n' '#!/usr/bin/env bash' 'printf probe_env_bash_ok' > "$child" || exit 2
+chmod +x "$child" || exit 2
+env_rc=0; env_marker="$(PATH="$dir" "$origin" -c '"$1"' probe "$child" 2>/dev/null)" || env_rc=$?
+env_ok=0; [ "$env_marker" = probe_env_bash_ok ] && env_ok=1
+printf 'env_bash_child_rc=%d\nenv_bash_child_marker=%d\n' "$env_rc" "$env_ok"
+
+printf 'dirname_forward_checks_v1\n'
+rc=0
+out="$(PATH="$dir" "$origin" --noprofile --norc -c '"$1" ./sentinel' probe "$original_dirname" 2>/dev/null)" || rc=$?
+ok=0; [ "$out" = "." ] && ok=1
+printf 'original_dirname_rc=%d\noriginal_dirname_marker=%d\n' "$rc" "$ok"
+setup=0; fixture_forward_tool "$dir" flow_probe_dirname "$original_dirname" || setup=$?
+printf 'dirname_shim_setup_rc=%d\n' "$setup"
+if [ "$setup" -eq 0 ]; then
+  rc=0
+  out="$(PATH="$dir" "$origin" --noprofile --norc -c 'flow_probe_dirname ./sentinel' 2>/dev/null)" || rc=$?
+  ok=0; [ "$out" = "." ] && ok=1
+  printf 'dirname_shim_rc=%d\ndirname_shim_marker=%d\n' "$rc" "$ok"
+fi
 dir_rc=0
 dot="$(PATH="$dir" "$origin" --noprofile --norc -c 'dirname ./sentinel' 2>/dev/null)" || dir_rc=$?
 dot_ok=0; [ "$dot" = "." ] && dot_ok=1
@@ -71,7 +101,7 @@ if PATH="$dir" command -v timeout >/dev/null 2>&1 || PATH="$dir" command -v gtim
   exit 0
 fi
 proj="$dir/project"
-mkdir "$proj" || exit 2
+test -d "$proj" || exit 2
 doctor_rc=0
 doctor_output="$(HOME="$proj" FLOW_GLOBAL_KB="$proj" FLOW_PROJECT_ROOT="$proj" PATH="$dir" "$origin" "$1" doctor 2>&1)" || doctor_rc=$?
 match=0
@@ -79,13 +109,3 @@ while IFS= read -r line; do
   case "$line" in *"timeout:   partial"*) match=1 ;; esac
 done <<< "$doctor_output"
 printf 'doctor_rc=%d\ndoctor_timeout_partial=%d\n' "$doctor_rc" "$match"
-printf 'child_shell_checks_v1\n'
-sh_rc=0; sh_marker="$(PATH="$dir" "$origin" -c 'sh -c "printf probe_sh_ok"' 2>/dev/null)" || sh_rc=$?
-sh_ok=0; [ "$sh_marker" = probe_sh_ok ] && sh_ok=1
-printf 'bare_sh_rc=%d\nbare_sh_marker=%d\n' "$sh_rc" "$sh_ok"
-child="$proj/env-bash-probe"
-printf '%s\n' '#!/usr/bin/env bash' 'printf probe_env_bash_ok' > "$child" || exit 2
-chmod +x "$child" || exit 2
-env_rc=0; env_marker="$(PATH="$dir" "$origin" -c '"$1"' probe "$child" 2>/dev/null)" || env_rc=$?
-env_ok=0; [ "$env_marker" = probe_env_bash_ok ] && env_ok=1
-printf 'env_bash_child_rc=%d\nenv_bash_child_marker=%d\n' "$env_rc" "$env_ok"
