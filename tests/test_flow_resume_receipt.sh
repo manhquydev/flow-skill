@@ -303,7 +303,7 @@ ck "" "$(git -C "$SB" diff --cached --name-only)" "CRLF normalizes to unchanged 
 check_evidence done pass pass verified
 git -C "$SB" restore --worktree -- bin/owner_card_live.txt
 
-# Benign tracked edit after the last receipt-time status returns.
+# Deterministic benign edits after the last receipt-time status returns.
 real_git="$(command -v git)"
 gitshim="$(mktemp -d)"
 cat > "$gitshim/git" <<'EOS'
@@ -314,7 +314,12 @@ case " $* " in
     if [ -f "$FLOW_PROJECT_ROOT/.flow/test-status-count" ]; then read -r n < "$FLOW_PROJECT_ROOT/.flow/test-status-count"; fi
     n=$((n+1)); printf '%s\n' "$n" > "$FLOW_PROJECT_ROOT/.flow/test-status-count"
     "$REAL_GIT" "$@"; rc=$?
-    if [ "$n" -eq 3 ]; then printf 'changed\n' >> "$FLOW_PROJECT_ROOT/src/app.py"; fi
+    if [ "$n" -eq 3 ]; then
+      case "${EVIDENCE_FIXTURE_CHANGE:-tracked}" in
+        tracked) printf 'changed\n' >> "$FLOW_PROJECT_ROOT/src/app.py" ;;
+        receipt) printf '\n' >> "$FLOW_PROJECT_ROOT/.flow/attestations/live_verify/card-C-001.receipt" ;;
+      esac
+    fi
     exit "$rc" ;;
 esac
 exec "$REAL_GIT" "$@"
@@ -323,6 +328,19 @@ chmod +x "$gitshim/git"
 PATH="$gitshim:$PATH" REAL_GIT="$real_git" check_evidence unknown unknown unknown changed null
 ck 4 "$(cat "$SB/.flow/test-status-count")" "observations bracket both receipt checks"
 git -C "$SB" restore -- src/app.py
+
+# Receipt bytes change while the tracked worktree and HEAD stay the same.
+cp "$lr" "$gitshim/live.receipt"
+rm -f "$SB/.flow/test-status-count"
+receipt_head="$(git -C "$SB" rev-parse HEAD)"
+receipt_status="$(git -C "$SB" status --porcelain=v1)"
+PATH="$gitshim:$PATH" REAL_GIT="$real_git" EVIDENCE_FIXTURE_CHANGE=receipt \
+  check_evidence unknown unknown unknown changed null
+ck 4 "$(cat "$SB/.flow/test-status-count")" "receipt change happens between observations"
+ck "$receipt_head" "$(git -C "$SB" rev-parse HEAD)" "receipt fixture leaves commit unchanged"
+ck "$receipt_status" "$(git -C "$SB" status --porcelain=v1)" "receipt fixture leaves git status unchanged"
+cat "$gitshim/live.receipt" > "$lr"
+check_evidence done pass pass verified
 rm -rf "$gitshim"
 
 bash "$RUN" handoff-evidence C-1 >/dev/null 2>&1
