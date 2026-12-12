@@ -28,5 +28,5 @@ jobs:
           set -eu
           test "$(git -C candidate rev-parse HEAD)" = f1b42aa58713e196cfae3a183de95591985126e8
           test "$(git -C candidate rev-parse 'HEAD^{tree}')" = 00c098b54919a947726c9ce4c4aff4204fdda8b6
-          printf '%s  %s\n' b415c3d625959744de5fed83383c918a0c92c2747302829e2fddb0c5c617670e scripts/diag-windows-path-20261212.sh | sha256sum -c -
+          printf '%s  %s\n' 2c8ea42246919547031445fdc5823d5498bcf22efd733ef0041a0be79d6d86ce scripts/diag-windows-path-20261212.sh | sha256sum -c -
           bash scripts/diag-windows-path-20261212.sh "$PWD/candidate/skills/flow/runner/flow.sh"

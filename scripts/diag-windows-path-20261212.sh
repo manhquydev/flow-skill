@@ -49,8 +49,17 @@ if [ "$bare_rc" -ne 0 ] || [ "$absolute_rc" -ne 0 ]; then
     entry_rc=0; PATH="$dir" "$entry" --noprofile --norc -c 'builtin true' >/dev/null 2>&1 || entry_rc=$?
     printf 'fixture_entry_exec_rc=%d\n' "$entry_rc"
   fi
+fi
+if [ "$absolute_rc" -ne 0 ]; then
+  printf 'original_child_hidden_tools=not_run\n'
   exit 0
 fi
+hidden_rc=0
+PATH="$dir" "$origin" --noprofile --norc -c '
+  ! command -v timeout >/dev/null && ! command -v gtimeout >/dev/null
+' >/dev/null 2>&1 || hidden_rc=$?
+printf 'original_child_hidden_tools_rc=%d\n' "$hidden_rc"
+[ "$hidden_rc" -eq 0 ] || exit 0
 dir_rc=0
 dot="$(PATH="$dir" "$origin" --noprofile --norc -c 'dirname ./sentinel' 2>/dev/null)" || dir_rc=$?
 dot_ok=0; [ "$dot" = "." ] && dot_ok=1
@@ -64,9 +73,19 @@ fi
 proj="$dir/project"
 mkdir "$proj" || exit 2
 doctor_rc=0
-doctor_output="$(HOME="$proj" FLOW_GLOBAL_KB="$proj" FLOW_PROJECT_ROOT="$proj" PATH="$dir" bash "$1" doctor 2>&1)" || doctor_rc=$?
+doctor_output="$(HOME="$proj" FLOW_GLOBAL_KB="$proj" FLOW_PROJECT_ROOT="$proj" PATH="$dir" "$origin" "$1" doctor 2>&1)" || doctor_rc=$?
 match=0
 while IFS= read -r line; do
   case "$line" in *"timeout:   partial"*) match=1 ;; esac
 done <<< "$doctor_output"
 printf 'doctor_rc=%d\ndoctor_timeout_partial=%d\n' "$doctor_rc" "$match"
+printf 'child_shell_checks_v1\n'
+sh_rc=0; sh_marker="$(PATH="$dir" "$origin" -c 'sh -c "printf probe_sh_ok"' 2>/dev/null)" || sh_rc=$?
+sh_ok=0; [ "$sh_marker" = probe_sh_ok ] && sh_ok=1
+printf 'bare_sh_rc=%d\nbare_sh_marker=%d\n' "$sh_rc" "$sh_ok"
+child="$proj/env-bash-probe"
+printf '%s\n' '#!/usr/bin/env bash' 'printf probe_env_bash_ok' > "$child" || exit 2
+chmod +x "$child" || exit 2
+env_rc=0; env_marker="$(PATH="$dir" "$origin" -c '"$1"' probe "$child" 2>/dev/null)" || env_rc=$?
+env_ok=0; [ "$env_marker" = probe_env_bash_ok ] && env_ok=1
+printf 'env_bash_child_rc=%d\nenv_bash_child_marker=%d\n' "$env_rc" "$env_ok"
