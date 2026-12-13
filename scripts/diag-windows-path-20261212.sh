@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One isolated hosted Windows verification; no release, external calls or retries.
+# Scanner section M only; no release, external calls or retries.
 set -euo pipefail
 test "$#" -eq 1
 repo="${1%/skills/flow/runner/flow.sh}"
@@ -74,28 +74,59 @@ test "$(git diff --name-only)" = "$expected"
 git diff --check
 mkdir "$tmp/home"
 export HOME="$tmp/home" LC_ALL=C
-rcall=0
-for suite in test_flow_midtier_scanners test_flow_runner test_flow_eval; do
+# Extract the exact suite's setup functions, stopping before its first test.
+probe_path="$repo/tests/.dot-scanner-m-diagnostic.sh"
+test ! -e "$probe_path"
+trap 'rm -f -- "$probe_path"; rm -rf -- "$tmp"' EXIT
+awk '/^echo "A\)/ { found=1; exit } {print} END {if (!found) exit 2}' \
+  "$repo/tests/test_flow_midtier_scanners.sh" > "$probe_path"
+cat >> "$probe_path" <<'PROBE'
+fakebin=''
+SB=''
+trap 'if [ -n "$SB" ]; then clean; fi; if [ -n "$fakebin" ]; then rm -rf -- "$fakebin"; fi' EXIT
+fakebin="$(hide_claude_bin)" 2>"$DOT_DIAG_TMP/build.err"
+rc=$?
+printf 'fixture_rc=%d\n' "$rc"
+if [ "$rc" -ne 0 ] || [ -z "$fakebin" ] || [ ! -d "$fakebin" ]; then
+  printf 'class=fixture_setup\n'; exit 1
+fi
+if PATH="$fakebin" command -v claude >/dev/null 2>&1; then
+  printf 'class=unexpected_claude\n'; exit 1
+fi
+printf 'claude_absent=1\n'
+for verb in bash sh dirname sed awk grep head tr; do
+  out=''
   rc=0
-  bash "tests/$suite.sh" > "$tmp/$suite.log" 2>&1 || rc=$?
-  printf 'suite=%s rc=%s\n' "$suite" "$rc"
-  grep -E '^RESULT: [0-9]+ passed, [0-9]+ failed$' "$tmp/$suite.log" || :
-  if [ "$rc" -ne 0 ]; then
-    grep -E '^  FAIL \[' "$tmp/$suite.log" | sed -n 's/^[[:space:]]*FAIL \[\([^]]*\)\].*$/failed_assertion=\1/p' | head -25 || :
-    rcall=1
-  fi
+  case "$verb" in
+    bash|sh) out="$(PATH="$fakebin" command "$verb" -c 'printf probe_ok' 2>/dev/null)" || rc=$? ;;
+    dirname) out="$(PATH="$fakebin" dirname probe_ok/file 2>/dev/null)" || rc=$? ;;
+    sed) out="$(printf 'probe_ok\n' | PATH="$fakebin" sed -n '1p' 2>/dev/null)" || rc=$? ;;
+    awk) out="$(printf 'probe_ok\n' | PATH="$fakebin" awk 'NR==1 {print}' 2>/dev/null)" || rc=$? ;;
+    grep) out="$(printf 'probe_ok\n' | PATH="$fakebin" grep -x probe_ok 2>/dev/null)" || rc=$? ;;
+    head) out="$(printf 'probe_ok\n' | PATH="$fakebin" head -n 1 2>/dev/null)" || rc=$? ;;
+    tr) out="$(printf 'probe_ok\n' | PATH="$fakebin" tr -d '\r' 2>/dev/null)" || rc=$? ;;
+  esac
+  marker=0; [ "$out" != probe_ok ] || marker=1
+  printf 'tool=%s rc=%d marker=%d\n' "$verb" "$rc" "$marker"
 done
-if ! grep -Fq 'non-Darwin without timeout/gtimeout -> partial' "$tmp/test_flow_runner.log"; then rcall=1; else echo 'doctor_partial_asserted=1'; fi
-if ! awk '
-  /^H\) / {s="H"; next}
-  /^H2\) / {s="H2"; next}
-  /^H2b\) / {s="H2b"; next}
-  /^H3\) / {s="H3"; next}
-  /^H4\) / {s=""; next}
-  s ~ /^(H|H3)$/ && /ok.*genuinely ran the fixture/ {p[s]=1}
-  s=="H2" && /ok.*prints REFUSED/ {p[s]=1}
-  s=="H2b" && /ok.*SKIP exit 0/ {p[s]=1}
-  s!="" && /^  skip / {sk[s]=1}
-  END {n=split("H H2 H2b H3",a," "); for(i=1;i<=n;i++){k=a[i];printf "section=%s asserted=%d skipped=%d\n",k,p[k]+0,sk[k]+0;if(!p[k]||sk[k])bad=1};exit bad}
-' "$tmp/test_flow_eval.log"; then rcall=1; fi
-exit "$rcall"
+newsb
+bad=0
+for target in eval routing converge; do
+  rc=0
+  case "$target" in
+    eval) out="$(PATH="$fakebin" bash "$RUN" eval 2>&1)" || rc=$? ;;
+    *) out="$(PATH="$fakebin" bash "$RUN" eval --stage "$target" 2>&1)" || rc=$? ;;
+  esac
+  case "$out" in
+    *'semantic layer unmeasured on this host'*) verdict=expected_skip ;;
+    *'command not found'*|*'No such file or directory'*) verdict=tool_or_path ;;
+    *'manifest not found'*|*'FLOW_EVAL_ISOLATED_CWD is set but is not a directory'*) verdict=manifest_or_guard ;;
+    *) verdict=other ;;
+  esac
+  printf 'target=%s rc=%d class=%s\n' "$target" "$rc" "$verdict"
+  if [ "$rc" -ne 0 ] || [ "$verdict" != expected_skip ]; then bad=1; fi
+done
+exit "$bad"
+PROBE
+bash -n "$probe_path"
+DOT_DIAG_TMP="$tmp" bash "$probe_path"
