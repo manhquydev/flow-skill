@@ -1,111 +1,101 @@
 #!/usr/bin/env bash
-# Offline runtime diagnostic. Run using each distribution's original Bash.
-# No FlowSkill eval/auth commands, network calls, raw PATH or inherited output.
-set -u
-fixture_forward_tool() { # destination, command name, original executable
-  printf '#!/bin/bash\nexec %q "$@"\n' "$3" > "$1/$2"
-  chmod +x "$1/$2"
-}
-LC_ALL=C
-export LC_ALL
-origin="$(type -P bash)" || exit 2
-original_dirname="$(type -P dirname)" || exit 2
-dir="$(mktemp -d)" || exit 2
-trap 'rm -rf -- "$dir"' EXIT
-normal=1
-"$origin" --noprofile --norc -c 'builtin true' >/dev/null 2>&1 && normal=0
-printf 'probe_v1\n'
-printf 'host=%s\n' "$(uname -s)"
-printf 'bash_version=%s\n' "$BASH_VERSION"
-git --version 2>/dev/null || :
-printf 'unrestricted_bash_rc=%d\n' "$normal"
-copy_fail=0
-# Match existing no-timeout fixtures; count failures without logging individual paths.
-for d in /usr/bin /bin; do
-  [ -d "$d" ] || continue
-  for f in "$d"/*; do
-    [ -e "$f" ] || continue
-    b="$(basename "$f")"
-    case "$b" in timeout|timeout.exe|gtimeout|gtimeout.exe) continue ;; esac
-    [ -e "$dir/$b" ] || ln -s "$f" "$dir/$b" 2>/dev/null || cp "$f" "$dir/$b" 2>/dev/null || copy_fail=$((copy_fail + 1))
-  done
-done
-printf 'fixture_copy_fail_count=%d\n' "$copy_fail"
-present=0; [ ! -e "$dir/bash" ] && [ ! -e "$dir/bash.exe" ] || present=1
-resolved=0; PATH="$dir" command -v bash >/dev/null 2>&1 && resolved=1
-printf 'fixture_bash_present=%d\nfixture_bash_resolved=%d\n' "$present" "$resolved"
-absolute_rc=0; PATH="$dir" "$origin" --noprofile --norc -c 'builtin true' >/dev/null 2>&1 || absolute_rc=$?
-bare_rc=0; PATH="$dir" bash --noprofile --norc -c 'builtin true' >/dev/null 2>&1 || bare_rc=$?
-printf 'isolated_original_bash_rc=%d\nisolated_fixture_bash_rc=%d\n' "$absolute_rc" "$bare_rc"
-for tool in dirname sed uname timeout gtimeout; do
+# One isolated hosted Windows verification; no release, external calls or retries.
+set -euo pipefail
+test "$#" -eq 1
+repo="${1%/skills/flow/runner/flow.sh}"
+test "$repo" != "$1"
+test "$(git -C "$repo" rev-parse HEAD)" = f1b42aa58713e196cfae3a183de95591985126e8
+test "$(git -C "$repo" rev-parse 'HEAD^{tree}')" = 00c098b54919a947726c9ce4c4aff4204fdda8b6
+test -z "$(git -C "$repo" status --porcelain)"
+case "$(uname -s)" in MINGW*|MSYS*) ;; *) exit 2 ;; esac
+command -v node >/dev/null
+if command -v claude >/dev/null; then echo "refuse_real_claude=1"; exit 2; fi
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
+base64 -d > "$tmp/fixture.patch" <<'PATCH_PAYLOAD'
+LS0tIGEvdGVzdHMvZml4dHVyZV9wYXRoX2xpYi5zaAorKysgYi90ZXN0cy9maXh0dXJlX3BhdGhf
+bGliLnNoCkBAIC02LDYgKzYsMjUgQEAKICAgY2htb2QgK3ggIiQxLyQyIgogfQogCisjIEdpdCBC
+YXNoIHRvb2xzIGNhbiBkZXBlbmQgb24gZmlsZXMgbmV4dCB0byB0aGUgb3JpZ2luYWwgZXhlY3V0
+YWJsZS4KKyMgRXhwb3NlIG9ubHkgbmFtZWQgY29tbWFuZHMgd2hpbGUgdGhlIGZpeHR1cmUgUEFU
+SCByZW1haW5zIGlzb2xhdGVkLgorZml4dHVyZV9mb3J3YXJkX3dpbmRvd3NfY29yZSgpIHsgIyBk
+ZXN0aW5hdGlvbgorICBjYXNlICIkKHVuYW1lIC1zKSIgaW4gTUlOR1cqfE1TWVMqKSA7OyAqKSBy
+ZXR1cm4gMCA7OyBlc2FjCisgIGxvY2FsIGRlc3Q9IiQxIiBuYW1lIG9yaWdpbmFsIGQKKyAgZm9y
+IG5hbWUgaW4gYmFzaCBzaCBkaXJuYW1lIGVudjsgZG8KKyAgICBvcmlnaW5hbD0iIgorICAgIGZv
+ciBkIGluIC91c3IvYmluIC9iaW47IGRvCisgICAgICBpZiBbIC14ICIkZC8kbmFtZS5leGUiIF07
+IHRoZW4gb3JpZ2luYWw9IiRkLyRuYW1lLmV4ZSI7IGJyZWFrOyBmaQorICAgICAgaWYgWyAteCAi
+JGQvJG5hbWUiIF07IHRoZW4gb3JpZ2luYWw9IiRkLyRuYW1lIjsgYnJlYWs7IGZpCisgICAgZG9u
+ZQorICAgIFsgLW4gIiRvcmlnaW5hbCIgXSB8fCByZXR1cm4gMQorICAgICMgUmVtb3ZlIHRoZSBv
+bGQgbmFtZXMgYmVmb3JlIHdyaXRpbmcgc28gc2hlbGwgcmVzb2x1dGlvbiBjYW5ub3QgZmFsbCBi
+YWNrCisgICAgIyB0byB0aGUgY29waWVkIGV4ZWN1dGFibGUgYW5kIGEgZml4dHVyZSBzeW1saW5r
+IGNhbm5vdCBhbHRlciB0aGUgaG9zdC4KKyAgICBybSAtZiAiJGRlc3QvJG5hbWUiICIkZGVzdC8k
+bmFtZS5leGUiIHx8IHJldHVybiAxCisgICAgZml4dHVyZV9mb3J3YXJkX3Rvb2wgIiRkZXN0IiAi
+JG5hbWUiICIkb3JpZ2luYWwiIHx8IHJldHVybiAxCisgIGRvbmUKK30KKwogZml4dHVyZV9hZGRf
+cHl0aG9uKCkgeyAjIGRlc3RpbmF0aW9uLCBjb21tYW5kIG5hbWUsIG9wdGlvbmFsIG9yaWdpbmFs
+IGV4ZWN1dGFibGUKICAgbG9jYWwgZGVzdD0iJDEiIG5hbWU9IiQyIiByZXNvbHZlZCBuYXRpdmUg
+cnVudGltZT0iJDEvLnB5dGhvbi1ydW50aW1lIgogICByZXNvbHZlZD0iJHszOi0kKHR5cGUgLVAg
+IiRuYW1lIiAyPi9kZXYvbnVsbCl9IgotLS0gYS90ZXN0cy90ZXN0X2Zsb3dfbWlkdGllcl9zY2Fu
+bmVycy5zaAorKysgYi90ZXN0cy90ZXN0X2Zsb3dfbWlkdGllcl9zY2FubmVycy5zaApAQCAtNTAs
+NiArNTAsNyBAQAogICAgICAgWyAtZSAiJGZha2ViaW4vJGIiIF0gfHwgbG4gLXMgIiRmIiAiJGZh
+a2ViaW4vJGIiIDI+L2Rldi9udWxsIHx8IGNwICIkZiIgIiRmYWtlYmluLyRiIiAyPi9kZXYvbnVs
+bAogICAgIGRvbmUKICAgZG9uZQorICBmaXh0dXJlX2ZvcndhcmRfd2luZG93c19jb3JlICIkZmFr
+ZWJpbiIgfHwgcmV0dXJuIDEKICAgZml4dHVyZV9hZGRfcHl0aG9uICIkZmFrZWJpbiIgcHl0aG9u
+MyB8fCByZXR1cm4gMQogICBmaXh0dXJlX2FkZF9weXRob24gIiRmYWtlYmluIiBweXRob24gfHwg
+cmV0dXJuIDEKICAgcHJpbnRmICclcycgIiRmYWtlYmluIgotLS0gYS90ZXN0cy90ZXN0X2Zsb3df
+cnVubmVyLnNoCisrKyBiL3Rlc3RzL3Rlc3RfZmxvd19ydW5uZXIuc2gKQEAgLTYsNiArNiw3IEBA
+CiBzZXQgLXUKIEhFUkU9IiQoY2QgIiQoZGlybmFtZSAiJDAiKSIgJiYgcHdkKSIKIFJVTj0iJEhF
+UkUvLi4vc2tpbGxzL2Zsb3cvcnVubmVyL2Zsb3cuc2giCisuICIkSEVSRS9maXh0dXJlX3BhdGhf
+bGliLnNoIgogcGFzcz0wOyBmYWlsPTAKIGNrKCkgeyBpZiBbICIkMSIgPSAiJDIiIF07IHRoZW4g
+ZWNobyAiICBvayAgIFskM10iOyBwYXNzPSQoKHBhc3MrMSkpOyBlbHNlIGVjaG8gIiAgRkFJTCBb
+JDNdIGV4cGVjdGVkICQxIGdvdCAkMiI7IGZhaWw9JCgoZmFpbCsxKSk7IGZpOyB9CiBoYXMoKSB7
+IGlmIHByaW50ZiAnJXMnICIkMSIgfCBncmVwIC1xIC1lICIkMiI7IHRoZW4gZWNobyAiICBvayAg
+IFskM10iOyBwYXNzPSQoKHBhc3MrMSkpOyBlbHNlIGVjaG8gIiAgRkFJTCBbJDNdIjsgZmFpbD0k
+KChmYWlsKzEpKTsgZmk7IH0KQEAgLTE2MSw2ICsxNjIsNyBAQAogICAgIFsgLWUgIiRub3RpbWVv
+dXRiaW4vJGIiIF0gfHwgbG4gLXMgIiRmIiAiJG5vdGltZW91dGJpbi8kYiIgMj4vZGV2L251bGwg
+fHwgY3AgIiRmIiAiJG5vdGltZW91dGJpbi8kYiIgMj4vZGV2L251bGwKICAgZG9uZQogZG9uZQor
+Zml4dHVyZV9mb3J3YXJkX3dpbmRvd3NfY29yZSAiJG5vdGltZW91dGJpbiIgfHwgZXhpdCAxCiBp
+ZiBQQVRIPSIkbm90aW1lb3V0YmluIiBjb21tYW5kIC12IHRpbWVvdXQgPi9kZXYvbnVsbCAyPiYx
+IHx8IFBBVEg9IiRub3RpbWVvdXRiaW4iIGNvbW1hbmQgLXYgZ3RpbWVvdXQgPi9kZXYvbnVsbCAy
+PiYxOyB0aGVuCiAgIGVjaG8gIiAgc2tpcCBbdGltZW91dC1zdGlsbC1yZXNvbHZlc10gKGNhbm5v
+dCBoaWRlIHRpbWVvdXQvZ3RpbWVvdXQgb24gdGhpcyBwbGF0Zm9ybSkiCiBlbHNlCi0tLSBhL3Rl
+c3RzL3Rlc3RfZmxvd19ldmFsLnNoCisrKyBiL3Rlc3RzL3Rlc3RfZmxvd19ldmFsLnNoCkBAIC00
+Niw2ICs0Niw3IEBACiAgICAgICBbIC1lICIkZGVzdC8kYiIgXSB8fCBsbiAtcyAiJGYiICIkZGVz
+dC8kYiIgMj4vZGV2L251bGwgfHwgY3AgIiRmIiAiJGRlc3QvJGIiIDI+L2Rldi9udWxsCiAgICAg
+ZG9uZQogICBkb25lCisgIGZpeHR1cmVfZm9yd2FyZF93aW5kb3dzX2NvcmUgIiRkZXN0IiB8fCBy
+ZXR1cm4gMQogICBmaXh0dXJlX2FkZF9weXRob24gIiRkZXN0IiBweXRob24zIHx8IHJldHVybiAx
+CiAgIGZpeHR1cmVfYWRkX3B5dGhvbiAiJGRlc3QiIHB5dGhvbiB8fCByZXR1cm4gMQogICBwcmlu
+dGYgJyVzJyAiJGRlc3QiCg==
+PATCH_PAYLOAD
+printf '%s  %s\n' 9f47bedd6acaea58cbd60acca9fabb6c4bbabf0e034813a8d470e9e5d3f89d35 "$tmp/fixture.patch" | sha256sum -c -
+cd "$repo"
+git apply --check --whitespace=error-all "$tmp/fixture.patch"
+git apply --whitespace=error-all "$tmp/fixture.patch"
+expected="$(printf '%s\n' tests/fixture_path_lib.sh tests/test_flow_eval.sh tests/test_flow_midtier_scanners.sh tests/test_flow_runner.sh)"
+test "$(git diff --name-only)" = "$expected"
+git diff --check
+mkdir "$tmp/home"
+export HOME="$tmp/home" LC_ALL=C
+rcall=0
+for suite in test_flow_midtier_scanners test_flow_runner test_flow_eval; do
   rc=0
-  PATH="$dir" "$origin" --noprofile --norc -c 'command -v "$1" >/dev/null' probe "$tool" >/dev/null 2>&1 || rc=$?
-  printf 'lookup_%s_rc=%d\n' "$tool" "$rc"
-done
-printf 'execution_checks_v2\n'
-entry_kind=absent
-for entry in "$dir/bash" "$dir/bash.exe"; do
-  if [ -L "$entry" ]; then entry_kind=link; break; fi
-  if [ -f "$entry" ]; then entry_kind=file; break; fi
-done
-printf 'fixture_bash_entry_kind=%s\n' "$entry_kind"
-if [ "$bare_rc" -ne 0 ] || [ "$absolute_rc" -ne 0 ]; then
-  if [ "$entry_kind" = absent ]; then printf 'fixture_entry_exec_rc=not_run\n'; else
-    entry_rc=0; PATH="$dir" "$entry" --noprofile --norc -c 'builtin true' >/dev/null 2>&1 || entry_rc=$?
-    printf 'fixture_entry_exec_rc=%d\n' "$entry_rc"
+  bash "tests/$suite.sh" > "$tmp/$suite.log" 2>&1 || rc=$?
+  printf 'suite=%s rc=%s\n' "$suite" "$rc"
+  grep -E '^RESULT: [0-9]+ passed, [0-9]+ failed$' "$tmp/$suite.log" || :
+  if [ "$rc" -ne 0 ]; then
+    grep -E '^  FAIL \[' "$tmp/$suite.log" | sed -n 's/^[[:space:]]*FAIL \[\([^]]*\)\].*$/failed_assertion=\1/p' | head -25 || :
+    rcall=1
   fi
-fi
-if [ "$absolute_rc" -ne 0 ]; then
-  printf 'original_child_hidden_tools=not_run\n'
-  exit 0
-fi
-hidden_rc=0
-PATH="$dir" "$origin" --noprofile --norc -c '
-  ! command -v timeout >/dev/null && ! command -v gtimeout >/dev/null
-' >/dev/null 2>&1 || hidden_rc=$?
-printf 'original_child_hidden_tools_rc=%d\n' "$hidden_rc"
-[ "$hidden_rc" -eq 0 ] || exit 0
-mkdir "$dir/project" || exit 2
-printf 'child_shell_checks_v1\n'
-sh_rc=0; sh_marker="$(PATH="$dir" "$origin" -c 'sh -c "printf probe_sh_ok"' 2>/dev/null)" || sh_rc=$?
-sh_ok=0; [ "$sh_marker" = probe_sh_ok ] && sh_ok=1
-printf 'bare_sh_rc=%d\nbare_sh_marker=%d\n' "$sh_rc" "$sh_ok"
-child="$dir/project/env-bash-probe"
-printf '%s\n' '#!/usr/bin/env bash' 'printf probe_env_bash_ok' > "$child" || exit 2
-chmod +x "$child" || exit 2
-env_rc=0; env_marker="$(PATH="$dir" "$origin" -c '"$1"' probe "$child" 2>/dev/null)" || env_rc=$?
-env_ok=0; [ "$env_marker" = probe_env_bash_ok ] && env_ok=1
-printf 'env_bash_child_rc=%d\nenv_bash_child_marker=%d\n' "$env_rc" "$env_ok"
-
-printf 'dirname_forward_checks_v1\n'
-rc=0
-out="$(PATH="$dir" "$origin" --noprofile --norc -c '"$1" ./sentinel' probe "$original_dirname" 2>/dev/null)" || rc=$?
-ok=0; [ "$out" = "." ] && ok=1
-printf 'original_dirname_rc=%d\noriginal_dirname_marker=%d\n' "$rc" "$ok"
-setup=0; fixture_forward_tool "$dir" flow_probe_dirname "$original_dirname" || setup=$?
-printf 'dirname_shim_setup_rc=%d\n' "$setup"
-if [ "$setup" -eq 0 ]; then
-  rc=0
-  out="$(PATH="$dir" "$origin" --noprofile --norc -c 'flow_probe_dirname ./sentinel' 2>/dev/null)" || rc=$?
-  ok=0; [ "$out" = "." ] && ok=1
-  printf 'dirname_shim_rc=%d\ndirname_shim_marker=%d\n' "$rc" "$ok"
-fi
-dir_rc=0
-dot="$(PATH="$dir" "$origin" --noprofile --norc -c 'dirname ./sentinel' 2>/dev/null)" || dir_rc=$?
-dot_ok=0; [ "$dot" = "." ] && dot_ok=1
-printf 'dirname_execution_rc=%d\ndirname_expected_output=%d\n' "$dir_rc" "$dot_ok"
-[ "$dir_rc" -eq 0 ] && [ "$dot_ok" -eq 1 ] || exit 0
-test "$#" -eq 1 && test -f "$1" || { printf 'doctor_rc=not_run\n'; exit 0; }
-if PATH="$dir" command -v timeout >/dev/null 2>&1 || PATH="$dir" command -v gtimeout >/dev/null 2>&1; then
-  printf 'doctor_rc=not_run_hidden_tools_resolved\n'
-  exit 0
-fi
-proj="$dir/project"
-test -d "$proj" || exit 2
-doctor_rc=0
-doctor_output="$(HOME="$proj" FLOW_GLOBAL_KB="$proj" FLOW_PROJECT_ROOT="$proj" PATH="$dir" "$origin" "$1" doctor 2>&1)" || doctor_rc=$?
-match=0
-while IFS= read -r line; do
-  case "$line" in *"timeout:   partial"*) match=1 ;; esac
-done <<< "$doctor_output"
-printf 'doctor_rc=%d\ndoctor_timeout_partial=%d\n' "$doctor_rc" "$match"
+done
+if ! grep -Fq 'non-Darwin without timeout/gtimeout -> partial' "$tmp/test_flow_runner.log"; then rcall=1; else echo 'doctor_partial_asserted=1'; fi
+if ! awk '
+  /^H\) / {s="H"; next}
+  /^H2\) / {s="H2"; next}
+  /^H2b\) / {s="H2b"; next}
+  /^H3\) / {s="H3"; next}
+  /^H4\) / {s=""; next}
+  s ~ /^(H|H3)$/ && /ok.*genuinely ran the fixture/ {p[s]=1}
+  s=="H2" && /ok.*prints REFUSED/ {p[s]=1}
+  s=="H2b" && /ok.*SKIP exit 0/ {p[s]=1}
+  s!="" && /^  skip / {sk[s]=1}
+  END {n=split("H H2 H2b H3",a," "); for(i=1;i<=n;i++){k=a[i];printf "section=%s asserted=%d skipped=%d\n",k,p[k]+0,sk[k]+0;if(!p[k]||sk[k])bad=1};exit bad}
+' "$tmp/test_flow_eval.log"; then rcall=1; fi
+exit "$rcall"
