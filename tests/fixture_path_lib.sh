@@ -18,7 +18,8 @@ fixture_populate_path() { # fresh temporary directory, noclaude | notimeout
   for d in /usr/bin /bin; do
     [ -d "$d" ] || continue
     for f in "$d"/*; do
-      [ -e "$f" ] || continue
+      # A PATH fixture needs commands, not directories or incidental data files.
+      [ -f "$f" ] || continue
       b="${f##*/}"
       # Never let a later mock copy write through a symlink to a real CLI.
       case "$mode:$b" in
@@ -29,14 +30,16 @@ fixture_populate_path() { # fresh temporary directory, noclaude | notimeout
         MINGW*|MSYS*)
           name="${b%.exe}"
           case "$name" in
-            bash|sh|dirname|env|sed|awk|grep|head|tail|tr|cat|cksum|cp|date|git|mkdir|mktemp|rm|sleep)
+            bash|sh|dirname|env|cygpath|sed|awk|grep|head|tail|tr|cat|cksum|cp|date|git|mkdir|mktemp|rm|sleep)
               [ -e "$dest/$name" ] && continue
               [ -x "$f" ] || return 1
               fixture_forward_tool "$dest" "$name" "$f" || return 1
               continue ;;
           esac ;;
       esac
-      [ -e "$dest/$b" ] || ln -s "$f" "$dest/$b" 2>/dev/null || cp "$f" "$dest/$b" 2>/dev/null
+      [ -x "$f" ] || continue
+      [ -e "$dest/$b" ] || ln -s "$f" "$dest/$b" 2>/dev/null ||
+        cp "$f" "$dest/$b" 2>/dev/null || return 1
     done
   done
   return 0
