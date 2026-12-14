@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline startup-versus-report contrast; no live eval, release or retry.
+# Offline Python / sqlite3, tr and cat contrasts; no live eval, release or retry.
 set -euo pipefail
 test "$#" -eq 1
 repo="${1%/skills/flow/runner/flow.sh}"
@@ -76,7 +76,8 @@ ZGV2L251bGwgMj4mMTsgdGhlbgogICBlY2hvICIgIHNraXAgW3RpbWVvdXQtc3RpbGwtcmVzb2x2
 ZXNdIChjYW5ub3QgaGlkZSB0aW1lb3V0L2d0aW1lb3V0IG9uIHRoaXMgcGxhdGZvcm0pIgogZWxz
 ZQo=
 PATCH_PAYLOAD
-printf '%s  %s\n' a88ec771d8359921b8ea0bea47e30d9fcdf5bb3d03f45f24862850f8f66958c2 "$tmp/fixture.patch" | sha256sum -c -
+printf '%s  %s\n' a88ec771d8359921b8ea0bea47e30d9fcdf5bb3d03f45f24862850f8f66958c2 "$tmp/fixture.patch" | sha256sum -c - >/dev/null 2>&1 || { echo "fixture_digest=failed"; exit 2; }
+echo "fixture_digest=pass"
 cd "$repo"
 git apply --check --whitespace=error-all "$tmp/fixture.patch"
 git apply --whitespace=error-all "$tmp/fixture.patch"
@@ -110,6 +111,39 @@ stderr_class() {
     *) printf other ;;
   esac
 }
+# Keep these controls independent: do not rely on tr to judge Python or
+# cat. Preserve trailing newlines in command substitution with a sentinel.
+stamp_checks() {
+  local mode="$1" tool present rc marker result
+  for tool in python3 python tr cat; do
+    present=0; rc=0; marker=0
+    command -v "$tool" >/dev/null 2>&1 && present=1
+    case "$tool" in
+      python3|python)
+        result="$(
+          "$tool" -c 'import sys, sqlite3; print("flow-python-ok" if sys.version_info >= (3, 7) else "unsupported")' 2>/dev/null
+          rc=$?; printf '#'; exit "$rc"
+        )" || rc=$?
+        case "$result" in $'flow-python-ok\n#'|$'flow-python-ok\r\n#') marker=1 ;; esac
+        ;;
+      tr)
+        result="$(
+          printf 'flow-\rpython-\nok\r\n' | tr -d '\r\n' 2>/dev/null
+          rc=$?; printf '#'; exit "$rc"
+        )" || rc=$?
+        test "$result" = 'flow-python-ok#' && marker=1
+        ;;
+      cat)
+        result="$(
+          printf 'flow-cat-ok\n' | cat 2>/dev/null
+          rc=$?; printf '#'; exit "$rc"
+        )" || rc=$?
+        case "$result" in $'flow-cat-ok\n#'|$'flow-cat-ok\r\n#') marker=1 ;; esac
+        ;;
+    esac
+    printf 'mode=%s kind=stamp tool=%s present=%s rc=%s marker=%s\n' "$mode" "$tool" "$present" "$rc" "$marker"
+  done
+}
 report_paths() {
   local mode="$1" rc result class stderr_file diag help_rc=0 help_marker=0
   local -a checks=(bash dirname tail)
@@ -123,6 +157,7 @@ report_paths() {
     esac
     printf 'mode=%s kind=tool tool=%s rc=%s\n' "$mode" "$tool" "$rc"
   done
+  stamp_checks "$mode"
   stderr_file="$TMPDIR/help-$mode.stderr"
   result="$(bash "$RUN" --help 2>"$stderr_file")" || help_rc=$?
   case "$result" in *'usage: bash flow.sh'*) help_marker=1 ;; esac
@@ -185,6 +220,6 @@ bash -n "$probe"
 # Never print raw command output, stderr, or paths.
 report_rc=0
 bash "$probe" >"$tmp/report.out" 2>"$tmp/report.err" || report_rc=$?
-awk '/^mode=(native|reduced|corrected) kind=tool tool=(bash|dirname|tail) rc=[0-9]+$/ || /^mode=(native|reduced|corrected) kind=help rc=[0-9]+ marker=[01] stderr=(runtime_python|runtime_harness_launch|runtime_harness_missing|runtime_policy|include_missing|loader_error|missing_command|missing_path|unbound_variable|none|other)$/ || /^mode=(native|reduced|corrected) kind=report_stderr class=(runtime_python|runtime_harness_launch|runtime_harness_missing|runtime_policy|include_missing|loader_error|missing_command|missing_path|unbound_variable|none|other)$/ || /^mode=(native|reduced|corrected) kind=report rc=[0-9]+ class=(report_empty|include_missing|loader_error|missing_command|missing_path|unexpected_refusal|empty|other)$/ || /^reduced_fixture_invariant=(pass|failed)$/ || /^comparison native=[0-9]+ reduced=[0-9]+ corrected=[0-9]+$/ {print}' "$tmp/report.out"
+awk '/^mode=(native|reduced|corrected) kind=stamp tool=(python3|python|tr|cat) present=[01] rc=[0-9]+ marker=[01]$/ || /^mode=(native|reduced|corrected) kind=tool tool=(bash|dirname|tail) rc=[0-9]+$/ || /^mode=(native|reduced|corrected) kind=help rc=[0-9]+ marker=[01] stderr=(runtime_python|runtime_harness_launch|runtime_harness_missing|runtime_policy|include_missing|loader_error|missing_command|missing_path|unbound_variable|none|other)$/ || /^mode=(native|reduced|corrected) kind=report_stderr class=(runtime_python|runtime_harness_launch|runtime_harness_missing|runtime_policy|include_missing|loader_error|missing_command|missing_path|unbound_variable|none|other)$/ || /^mode=(native|reduced|corrected) kind=report rc=[0-9]+ class=(report_empty|include_missing|loader_error|missing_command|missing_path|unexpected_refusal|empty|other)$/ || /^reduced_fixture_invariant=(pass|failed)$/ || /^comparison native=[0-9]+ reduced=[0-9]+ corrected=[0-9]+$/ {print}' "$tmp/report.out"
 printf 'probe_rc=%s\n' "$report_rc"
 exit "$report_rc"
