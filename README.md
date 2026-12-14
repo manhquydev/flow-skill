@@ -68,6 +68,20 @@ Skill product and npm installer now share one SemVer; `SKILL.md` is canonical.
 `--help` preserves the compatible banner with equal versions:
 `flow-skill v<package-version> (ships skill v<skill-version>)`.
 
+**OpenCode:** run
+`npx @manhquy/flow-skill@latest --yes --target agents` for an explicit install
+into `~/.agents/skills/flow`. From the project root, run `opencode debug skill`.
+Look for exactly one entry named `flow`. Its `location` must point to
+`~/.agents/skills/flow/SKILL.md` after resolving symlinks. If not, stop and
+check for a missing install or a project copy with the same name.
+Run `bash ~/.agents/skills/flow/runner/flow.sh doctor` to check the installed
+runner. A passing check does not prove the agent loaded the skill.
+Skill discovery and `doctor` were verified on Linux with OpenCode 1.19.5
+and a source build of FlowSkill v1.0.1.
+Ask the agent to use the `flow` skill. When OpenCode 1.19.5 finds the skill,
+it registers `/flow` unless that command name is taken. Its terminal UI
+omits skill commands from `/` suggestions.
+
 Walkthrough: [Install and first run](https://flowskill.io.vn/docs/tutorials/install-and-first-run/).
 Flags: [npm-wrapper/README.md](./npm-wrapper/README.md).
 

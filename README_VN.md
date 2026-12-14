@@ -67,6 +67,20 @@ Skill product và npm installer nay dùng chung một SemVer; `SKILL.md` là ngu
 `--help` giữ banner tương thích với hai giá trị bằng nhau:
 `flow-skill v<package-version> (ships skill v<skill-version>)`.
 
+**OpenCode:** chạy
+`npx @manhquy/flow-skill@latest --yes --target agents` để cài vào
+`~/.agents/skills/flow`. Từ thư mục gốc của dự án, chạy `opencode debug skill`.
+Tìm đúng một mục tên `flow`. Sau khi phân giải liên kết tượng trưng, `location`
+phải trỏ đến `~/.agents/skills/flow/SKILL.md`. Nếu không, hãy dừng lại và
+kiểm tra xem đã cài skill chưa hoặc dự án có bản trùng tên không.
+Chạy `bash ~/.agents/skills/flow/runner/flow.sh doctor` để kiểm tra runner
+đã cài. Kết quả đạt không chứng minh agent đã nạp skill.
+Đã kiểm tra việc nhận diện skill và chạy `doctor` trên Linux với OpenCode 1.19.5
+và bản build từ mã nguồn FlowSkill v1.0.1.
+Hãy yêu cầu agent dùng skill `flow`. Khi nhận diện được skill này,
+OpenCode 1.19.5 đăng ký lệnh `/flow` nếu chưa có lệnh trùng tên.
+Giao diện terminal của bản này không gợi ý các lệnh từ skill khi bạn gõ `/`.
+
 Hướng dẫn: [Cài đặt và lần chạy đầu](https://flowskill.io.vn/vi/docs/tutorials/install-and-first-run/).
 Flag: [npm-wrapper/README_VN.md](./npm-wrapper/README_VN.md).
 
