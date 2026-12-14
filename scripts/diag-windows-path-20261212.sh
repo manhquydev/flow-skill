@@ -90,34 +90,62 @@ suite=tests/test_flow_eval.sh
 probe=tests/.dot-eval-h-diagnostic.sh
 test ! -e "$probe"
 trap 'rm -f -- "$probe"; rm -rf -- "$tmp"' EXIT
-for section in H H2 H2b H3 H4; do
-  case "$section" in
-    H) next=H2; expected=5;; H2) next=H2b; expected=5;;
-    H2b) next=H3; expected=3;; H3) next=H4; expected=3;;
-    H4) next=I; expected=3;;
+# Reuse only the shipped suite's fixture setup. No live eval, retry or credentials.
+awk '/^# ---------- A\)/ { exit }; { print }' "$suite" > "$probe"
+cat >> "$probe" <<'EOS'
+report_paths() {
+  local mode="$1" rc result class wd
+  local -a checks=(bash dirname tail)
+  local tool
+  for tool in "${checks[@]}"; do
+    rc=0
+    case "$tool" in
+      bash) bash -c ':' >/dev/null 2>&1 || rc=$? ;;
+      dirname) dirname "$RUN" >/dev/null 2>&1 || rc=$? ;;
+      tail) printf 'synthetic\n' | tail -1 >/dev/null 2>&1 || rc=$? ;;
+    esac
+    printf 'mode=%s kind=tool tool=%s rc=%s\n' "$mode" "$tool" "$rc"
+  done
+  rc=0
+  result="$(FLOW_EVAL_FORCE_DARWIN=1 bash "$RUN" eval --report 2>&1)" || rc=$?
+  case "$result" in
+    *'no complete batch found'*) class=report_empty ;;
+    *'attestations.sh'*'No such file'*) class=include_missing ;;
+    *'error while loading shared libraries'*|*'cannot execute: required file not found'*) class=loader_error ;;
+    *'command not found'*) class=missing_command ;;
+    *'No such file or directory'*) class=missing_path ;;
+    *REFUSED*) class=unexpected_refusal ;;
+    '') class=empty ;;
+    *) class=other ;;
   esac
-  awk -v section="$section" -v next_case="$next" '
-    /^# ---------- A\)/ { setup=0; nsetup++ }
-    $0 ~ "^# ---------- " section "\\)" {selected=1; ns++}
-    $0 ~ "^# ---------- " next_case "\\)" {selected=0; ne++}
-    NR==1 {setup=1}
-    setup || selected {print}
-    END {if (ns!=1 || ne!=1 || nsetup!=1 || selected) exit 2}
-  ' "$suite" > "$probe"
-  printf '%s\n' 'exit "$((fail != 0))"' >> "$probe"
-  bash -n "$probe"
-  printf 'section=%s phase=start\n' "$section"
-  # Emit only allowlisted markers; no payload, paths, native stderr or test values.
-  set +e
-  bash "$probe" 2>"$tmp/probe.err" | awk -v section="$section" -v expected="$expected" '
-    /^  ok   \[/ {n++; printf "section=%s assertion=%d status=pass\n", section, n; fflush()}
-    /^  FAIL \[/ {n++; bad++; printf "section=%s assertion=%d status=fail\n", section, n; fflush()}
-    /^  skip \[/ {skip++; printf "section=%s status=unexpected_skip\n", section; fflush()}
-    END {printf "section=%s count=%d expected=%d failures=%d skips=%d\n",section,n,expected,bad,skip; if(n!=expected || bad || skip) exit 1}
-  '
-  codes=("${PIPESTATUS[@]}")
-  set -e
-  printf 'section=%s phase=finish suite_rc=%d validator_rc=%d\n' "$section" "${codes[0]}" "${codes[1]}"
-  if [ "${codes[0]}" -ne 0 ] || [ "${codes[1]}" -ne 0 ]; then bad=1; fi
-done
-exit "${bad:-0}"
+  printf 'mode=%s kind=report rc=%s class=%s\n' "$mode" "$rc" "$class"
+  test "$rc" -eq 1 && test "$class" = report_empty
+}
+newsb
+unset FLOW_EVAL_UNBOUNDED
+native_rc=0
+report_paths native || native_rc=$?
+clean
+newsb
+unset FLOW_EVAL_UNBOUNDED
+reduced="$(make_notimeoutbin)" && [ -n "$reduced" ] && [ -d "$reduced" ] || exit 2
+trap 'rm -rf -- "$reduced"; _cleanup_all' EXIT
+if PATH="$reduced" command -v timeout >/dev/null 2>&1 ||
+   PATH="$reduced" command -v gtimeout >/dev/null 2>&1 ||
+   PATH="$reduced" command -v claude >/dev/null 2>&1; then
+  echo 'reduced_fixture_invariant=failed'
+  exit 2
+fi
+echo 'reduced_fixture_invariant=pass'
+reduced_rc=0
+PATH="$reduced" report_paths reduced || reduced_rc=$?
+printf 'comparison native=%s reduced=%s\n' "$native_rc" "$reduced_rc"
+test "$native_rc" -eq 0 && test "$reduced_rc" -eq 0
+EOS
+bash -n "$probe"
+# Never print raw command output, stderr, or paths.
+report_rc=0
+bash "$probe" >"$tmp/report.out" 2>"$tmp/report.err" || report_rc=$?
+awk '/^mode=(native|reduced) kind=tool tool=(bash|dirname|tail) rc=[0-9]+$/ || /^mode=(native|reduced) kind=report rc=[0-9]+ class=(report_empty|include_missing|loader_error|missing_command|missing_path|unexpected_refusal|empty|other)$/ || /^reduced_fixture_invariant=(pass|failed)$/ || /^comparison native=[0-9]+ reduced=[0-9]+$/ {print}' "$tmp/report.out"
+printf 'probe_rc=%s\n' "$report_rc"
+exit "$report_rc"
