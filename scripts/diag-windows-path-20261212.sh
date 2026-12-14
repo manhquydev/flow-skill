@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Scanner section M only; no release, external calls or retries.
+# Eval sections H, H2, H2b, H3, H4 only; no release, external calls or retries.
 set -euo pipefail
 test "$#" -eq 1
 repo="${1%/skills/flow/runner/flow.sh}"
@@ -85,59 +85,39 @@ test "$(git diff --name-only)" = "$expected"
 git diff --check
 mkdir "$tmp/home"
 export HOME="$tmp/home" LC_ALL=C
-# Extract the exact suite's setup functions, stopping before its first test.
-probe_path="$repo/tests/.dot-scanner-m-diagnostic.sh"
-test ! -e "$probe_path"
-trap 'rm -f -- "$probe_path"; rm -rf -- "$tmp"' EXIT
-awk '/^echo "A\)/ { found=1; exit } {print} END {if (!found) exit 2}' \
-  "$repo/tests/test_flow_midtier_scanners.sh" > "$probe_path"
-cat >> "$probe_path" <<'PROBE'
-fakebin=''
-SB=''
-trap 'if [ -n "$SB" ]; then clean; fi; if [ -n "$fakebin" ]; then rm -rf -- "$fakebin"; fi' EXIT
-fakebin="$(hide_claude_bin)" 2>"$DOT_DIAG_TMP/build.err"
-rc=$?
-printf 'fixture_rc=%d\n' "$rc"
-if [ "$rc" -ne 0 ] || [ -z "$fakebin" ] || [ ! -d "$fakebin" ]; then
-  printf 'class=fixture_setup\n'; exit 1
-fi
-if PATH="$fakebin" command -v claude >/dev/null 2>&1; then
-  printf 'class=unexpected_claude\n'; exit 1
-fi
-printf 'claude_absent=1\n'
-for verb in bash sh dirname sed awk grep head tr; do
-  out=''
-  rc=0
-  case "$verb" in
-    bash|sh) out="$(PATH="$fakebin" command "$verb" -c 'printf probe_ok' 2>/dev/null)" || rc=$? ;;
-    dirname) out="$(PATH="$fakebin" dirname probe_ok/file 2>/dev/null)" || rc=$? ;;
-    sed) out="$(printf 'probe_ok\n' | PATH="$fakebin" sed -n '1p' 2>/dev/null)" || rc=$? ;;
-    awk) out="$(printf 'probe_ok\n' | PATH="$fakebin" awk 'NR==1 {print}' 2>/dev/null)" || rc=$? ;;
-    grep) out="$(printf 'probe_ok\n' | PATH="$fakebin" grep -x probe_ok 2>/dev/null)" || rc=$? ;;
-    head) out="$(printf 'probe_ok\n' | PATH="$fakebin" head -n 1 2>/dev/null)" || rc=$? ;;
-    tr) out="$(printf 'probe_ok\n' | PATH="$fakebin" tr -d '\r' 2>/dev/null)" || rc=$? ;;
+export TMPDIR="$tmp"
+suite=tests/test_flow_eval.sh
+probe=tests/.dot-eval-h-diagnostic.sh
+test ! -e "$probe"
+trap 'rm -f -- "$probe"; rm -rf -- "$tmp"' EXIT
+for section in H H2 H2b H3 H4; do
+  case "$section" in
+    H) next=H2; expected=5;; H2) next=H2b; expected=5;;
+    H2b) next=H3; expected=3;; H3) next=H4; expected=3;;
+    H4) next=I; expected=3;;
   esac
-  marker=0; [ "$out" != probe_ok ] || marker=1
-  printf 'tool=%s rc=%d marker=%d\n' "$verb" "$rc" "$marker"
+  awk -v section="$section" -v next_case="$next" '
+    /^# ---------- A\)/ { setup=0; nsetup++ }
+    $0 ~ "^# ---------- " section "\\)" {selected=1; ns++}
+    $0 ~ "^# ---------- " next_case "\\)" {selected=0; ne++}
+    NR==1 {setup=1}
+    setup || selected {print}
+    END {if (ns!=1 || ne!=1 || nsetup!=1 || selected) exit 2}
+  ' "$suite" > "$probe"
+  printf '%s\n' 'exit "$((fail != 0))"' >> "$probe"
+  bash -n "$probe"
+  printf 'section=%s phase=start\n' "$section"
+  # Emit only allowlisted markers; no payload, paths, native stderr or test values.
+  set +e
+  bash "$probe" 2>"$tmp/probe.err" | awk -v section="$section" -v expected="$expected" '
+    /^  ok   \[/ {n++; printf "section=%s assertion=%d status=pass\n", section, n; fflush()}
+    /^  FAIL \[/ {n++; bad++; printf "section=%s assertion=%d status=fail\n", section, n; fflush()}
+    /^  skip \[/ {skip++; printf "section=%s status=unexpected_skip\n", section; fflush()}
+    END {printf "section=%s count=%d expected=%d failures=%d skips=%d\n",section,n,expected,bad,skip; if(n!=expected || bad || skip) exit 1}
+  '
+  codes=("${PIPESTATUS[@]}")
+  set -e
+  printf 'section=%s phase=finish suite_rc=%d validator_rc=%d\n' "$section" "${codes[0]}" "${codes[1]}"
+  if [ "${codes[0]}" -ne 0 ] || [ "${codes[1]}" -ne 0 ]; then bad=1; fi
 done
-newsb
-bad=0
-for target in eval routing converge; do
-  rc=0
-  case "$target" in
-    eval) out="$(PATH="$fakebin" bash "$RUN" eval 2>&1)" || rc=$? ;;
-    *) out="$(PATH="$fakebin" bash "$RUN" eval --stage "$target" 2>&1)" || rc=$? ;;
-  esac
-  case "$out" in
-    *'semantic layer unmeasured on this host'*) verdict=expected_skip ;;
-    *'command not found'*|*'No such file or directory'*) verdict=tool_or_path ;;
-    *'manifest not found'*|*'FLOW_EVAL_ISOLATED_CWD is set but is not a directory'*) verdict=manifest_or_guard ;;
-    *) verdict=other ;;
-  esac
-  printf 'target=%s rc=%d class=%s\n' "$target" "$rc" "$verdict"
-  if [ "$rc" -ne 0 ] || [ "$verdict" != expected_skip ]; then bad=1; fi
-done
-exit "$bad"
-PROBE
-bash -n "$probe_path"
-DOT_DIAG_TMP="$tmp" bash "$probe_path"
+exit "${bad:-0}"
