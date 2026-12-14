@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline Python / sqlite3, tr and cat contrasts; no live eval, release or retry.
+# Offline corrected-tail vs corrected-tail + tr; no live eval, release or retry.
 set -euo pipefail
 test "$#" -eq 1
 repo="${1%/skills/flow/runner/flow.sh}"
@@ -179,6 +179,8 @@ report_paths() {
     *) class=other ;;
   esac
   printf 'mode=%s kind=report rc=%s class=%s\n' "$mode" "$rc" "$class"
+  report_ok=0
+  if test "$rc" -eq 1 && test "$class" = report_empty; then report_ok=1; fi
   test "$help_rc" -eq 0 && test "$help_marker" -eq 1 && test "$rc" -eq 1 && test "$class" = report_empty
 }
 newsb
@@ -213,13 +215,26 @@ chmod +x "$reduced/tail"
 fixture_isolated
 corrected_rc=0
 PATH="$reduced" report_paths corrected || corrected_rc=$?
-printf 'comparison native=%s reduced=%s corrected=%s\n' "$native_rc" "$reduced_rc" "$corrected_rc"
-test "$native_rc" -eq 0 && test "$corrected_rc" -eq 0
+corrected_report_ok=$report_ok
+clean
+newsb
+unset FLOW_EVAL_UNBOUNDED
+# Hold the corrected-tail fixture fixed except for tr; leave cat alone.
+native_tr="$(type -P tr)" && test -x "$native_tr" || exit 2
+rm -f -- "$reduced/tr" "$reduced/tr.exe" || exit 2
+fixture_forward_tool "$reduced" tr "$native_tr" || exit 2
+fixture_isolated
+plus_tr_rc=0
+PATH="$reduced" report_paths plus_tr || plus_tr_rc=$?
+printf 'comparison native=%s reduced=%s corrected=%s plus_tr=%s\n' "$native_rc" "$reduced_rc" "$corrected_rc" "$plus_tr_rc"
+printf 'report_contrast corrected_ok=%s plus_tr_ok=%s\n' "$corrected_report_ok" "$report_ok"
+# Preserve the stricter help + report status independently of the report contrast.
+test "$native_rc" -eq 0 && test "$plus_tr_rc" -eq 0
 EOS
 bash -n "$probe"
 # Never print raw command output, stderr, or paths.
 report_rc=0
 bash "$probe" >"$tmp/report.out" 2>"$tmp/report.err" || report_rc=$?
-awk '/^mode=(native|reduced|corrected) kind=stamp tool=(python3|python|tr|cat) present=[01] rc=[0-9]+ marker=[01]$/ || /^mode=(native|reduced|corrected) kind=tool tool=(bash|dirname|tail) rc=[0-9]+$/ || /^mode=(native|reduced|corrected) kind=help rc=[0-9]+ marker=[01] stderr=(runtime_python|runtime_harness_launch|runtime_harness_missing|runtime_policy|include_missing|loader_error|missing_command|missing_path|unbound_variable|none|other)$/ || /^mode=(native|reduced|corrected) kind=report_stderr class=(runtime_python|runtime_harness_launch|runtime_harness_missing|runtime_policy|include_missing|loader_error|missing_command|missing_path|unbound_variable|none|other)$/ || /^mode=(native|reduced|corrected) kind=report rc=[0-9]+ class=(report_empty|include_missing|loader_error|missing_command|missing_path|unexpected_refusal|empty|other)$/ || /^reduced_fixture_invariant=(pass|failed)$/ || /^comparison native=[0-9]+ reduced=[0-9]+ corrected=[0-9]+$/ {print}' "$tmp/report.out"
+awk '/^mode=(native|reduced|corrected|plus_tr) kind=stamp tool=(python3|python|tr|cat) present=[01] rc=[0-9]+ marker=[01]$/ || /^mode=(native|reduced|corrected|plus_tr) kind=tool tool=(bash|dirname|tail) rc=[0-9]+$/ || /^mode=(native|reduced|corrected|plus_tr) kind=help rc=[0-9]+ marker=[01] stderr=(runtime_python|runtime_harness_launch|runtime_harness_missing|runtime_policy|include_missing|loader_error|missing_command|missing_path|unbound_variable|none|other)$/ || /^mode=(native|reduced|corrected|plus_tr) kind=report_stderr class=(runtime_python|runtime_harness_launch|runtime_harness_missing|runtime_policy|include_missing|loader_error|missing_command|missing_path|unbound_variable|none|other)$/ || /^mode=(native|reduced|corrected|plus_tr) kind=report rc=[0-9]+ class=(report_empty|include_missing|loader_error|missing_command|missing_path|unexpected_refusal|empty|other)$/ || /^reduced_fixture_invariant=(pass|failed)$/ || /^comparison native=[0-9]+ reduced=[0-9]+ corrected=[0-9]+ plus_tr=[0-9]+$/ || /^report_contrast corrected_ok=[01] plus_tr_ok=[01]$/ {print}' "$tmp/report.out"
 printf 'probe_rc=%s\n' "$report_rc"
 exit "$report_rc"
