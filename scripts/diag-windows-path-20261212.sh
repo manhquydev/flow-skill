@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Eval sections H, H2, H2b, H3, H4 only; no release, external calls or retries.
+# Offline H4 control and tail-only fixture contrast; no live eval, release or retry.
 set -euo pipefail
 test "$#" -eq 1
 repo="${1%/skills/flow/runner/flow.sh}"
@@ -94,7 +94,7 @@ trap 'rm -f -- "$probe"; rm -rf -- "$tmp"' EXIT
 awk '/^# ---------- A\)/ { exit }; { print }' "$suite" > "$probe"
 cat >> "$probe" <<'EOS'
 report_paths() {
-  local mode="$1" rc result class wd
+  local mode="$1" rc result class stderr_file stderr_present
   local -a checks=(bash dirname tail)
   local tool
   for tool in "${checks[@]}"; do
@@ -107,7 +107,11 @@ report_paths() {
     printf 'mode=%s kind=tool tool=%s rc=%s\n' "$mode" "$tool" "$rc"
   done
   rc=0
-  result="$(FLOW_EVAL_FORCE_DARWIN=1 bash "$RUN" eval --report 2>&1)" || rc=$?
+  stderr_file="$TMPDIR/report-$mode.stderr"
+  result="$(FLOW_EVAL_FORCE_DARWIN=1 bash "$RUN" eval --report 2>"$stderr_file")" || rc=$?
+  stderr_present=0
+  [ ! -s "$stderr_file" ] || stderr_present=1
+  printf 'mode=%s kind=stderr present=%s\n' "$mode" "$stderr_present"
   case "$result" in
     *'no complete batch found'*) class=report_empty ;;
     *'attestations.sh'*'No such file'*) class=include_missing ;;
@@ -130,22 +134,36 @@ newsb
 unset FLOW_EVAL_UNBOUNDED
 reduced="$(make_notimeoutbin)" && [ -n "$reduced" ] && [ -d "$reduced" ] || exit 2
 trap 'rm -rf -- "$reduced"; _cleanup_all' EXIT
-if PATH="$reduced" command -v timeout >/dev/null 2>&1 ||
-   PATH="$reduced" command -v gtimeout >/dev/null 2>&1 ||
-   PATH="$reduced" command -v claude >/dev/null 2>&1; then
-  echo 'reduced_fixture_invariant=failed'
-  exit 2
-fi
-echo 'reduced_fixture_invariant=pass'
+fixture_isolated() {
+  if PATH="$reduced" command -v timeout >/dev/null 2>&1 ||
+     PATH="$reduced" command -v gtimeout >/dev/null 2>&1 ||
+     PATH="$reduced" command -v claude >/dev/null 2>&1; then
+    echo 'reduced_fixture_invariant=failed'
+    exit 2
+  fi
+  echo 'reduced_fixture_invariant=pass'
+}
+fixture_isolated
 reduced_rc=0
 PATH="$reduced" report_paths reduced || reduced_rc=$?
-printf 'comparison native=%s reduced=%s\n' "$native_rc" "$reduced_rc"
-test "$native_rc" -eq 0 && test "$reduced_rc" -eq 0
+clean
+newsb
+unset FLOW_EVAL_UNBOUNDED
+native_tail="$(type -P tail)"
+test -x "$native_tail"
+rm -f -- "$reduced/tail"
+printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$native_tail" > "$reduced/tail"
+chmod +x "$reduced/tail"
+fixture_isolated
+corrected_rc=0
+PATH="$reduced" report_paths corrected || corrected_rc=$?
+printf 'comparison native=%s reduced=%s corrected=%s\n' "$native_rc" "$reduced_rc" "$corrected_rc"
+test "$native_rc" -eq 0 && test "$corrected_rc" -eq 0
 EOS
 bash -n "$probe"
 # Never print raw command output, stderr, or paths.
 report_rc=0
 bash "$probe" >"$tmp/report.out" 2>"$tmp/report.err" || report_rc=$?
-awk '/^mode=(native|reduced) kind=tool tool=(bash|dirname|tail) rc=[0-9]+$/ || /^mode=(native|reduced) kind=report rc=[0-9]+ class=(report_empty|include_missing|loader_error|missing_command|missing_path|unexpected_refusal|empty|other)$/ || /^reduced_fixture_invariant=(pass|failed)$/ || /^comparison native=[0-9]+ reduced=[0-9]+$/ {print}' "$tmp/report.out"
+awk '/^mode=(native|reduced|corrected) kind=tool tool=(bash|dirname|tail) rc=[0-9]+$/ || /^mode=(native|reduced|corrected) kind=stderr present=[01]$/ || /^mode=(native|reduced|corrected) kind=report rc=[0-9]+ class=(report_empty|include_missing|loader_error|missing_command|missing_path|unexpected_refusal|empty|other)$/ || /^reduced_fixture_invariant=(pass|failed)$/ || /^comparison native=[0-9]+ reduced=[0-9]+ corrected=[0-9]+$/ {print}' "$tmp/report.out"
 printf 'probe_rc=%s\n' "$report_rc"
 exit "$report_rc"
