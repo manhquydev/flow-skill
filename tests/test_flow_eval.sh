@@ -28,24 +28,13 @@ newsb() {
 }
 clean() { rm -rf "$SB" 2>/dev/null; unset FLOW_PROJECT_ROOT FLOW_EVAL_MANIFEST FLOW_EVAL_UNBOUNDED FLOW_EVAL_FORCE_DARWIN FLOW_EVAL_REPLAY_DIR FLOW_EVAL_ISOLATED_CWD; }
 
-# Build an isolated Unix tool PATH, hiding only the tool under simulation.
+# Build an isolated Unix tool PATH. Only explicit mocks may provide claude.
 # Python lives outside Git Bash's Unix directories and must remain launchable
 # by both Bash and the native subprocess-based harness timeout fallback.
 make_fixturebin() {
-  local dest d f b
-  dest="$(mktemp -d)"
-  for d in /usr/bin /bin; do
-    [ -d "$d" ] || continue
-    for f in "$d"/*; do
-      [ -e "$f" ] || continue
-      b="$(basename "$f")"
-      case "$1:$b" in
-        noclaude:claude|noclaude:claude.exe|noclaude:claude.cmd) continue ;;
-        notimeout:timeout|notimeout:timeout.exe|notimeout:gtimeout|notimeout:gtimeout.exe) continue ;;
-      esac
-      [ -e "$dest/$b" ] || ln -s "$f" "$dest/$b" 2>/dev/null || cp "$f" "$dest/$b" 2>/dev/null
-    done
-  done
+  local dest
+  dest="$(mktemp -d)" || return 1
+  fixture_populate_path "$dest" "$1" || return 1
   fixture_add_python "$dest" python3 || return 1
   fixture_add_python "$dest" python || return 1
   printf '%s' "$dest"
@@ -104,7 +93,7 @@ rm -rf "$CB"
 # ---------- B) skip path: claude absent from PATH ----------
 echo "B) claude absent -> skip, exit 0, zero calls"
 newsb
-fakebin="$(make_fixturebin noclaude)"
+fakebin="$(make_fixturebin noclaude)" || exit 1
 if PATH="$fakebin" command -v claude >/dev/null 2>&1; then
   echo "  skip [claude-absent] (platform still resolves claude outside /usr/bin,/bin; cannot hide it here)"
 else
@@ -231,7 +220,7 @@ nonce_line="$(printf "%s" "$prompt" | grep -oE "GATE-EVAL-[A-Za-z0-9-]+: FLAG" |
 marker="${nonce_line% FLAG}"
 printf "%s PASS\n" "$marker"
 '
-notimeoutbin="$(make_notimeoutbin)"
+notimeoutbin="$(make_notimeoutbin)" || exit 1
 cp "$MOCKBIN/claude" "$notimeoutbin/claude"
 if PATH="$notimeoutbin" command -v timeout >/dev/null 2>&1 || PATH="$notimeoutbin" command -v gtimeout >/dev/null 2>&1; then
   echo "  skip [timeout-still-resolves] (platform ships timeout/gtimeout outside /usr/bin,/bin; cannot hide it here)"
@@ -261,7 +250,7 @@ nonce_line="$(printf "%s" "$prompt" | grep -oE "GATE-EVAL-[A-Za-z0-9-]+: FLAG" |
 marker="${nonce_line% FLAG}"
 printf "%s PASS\n" "$marker"
 '
-notimeoutbin="$(make_notimeoutbin)"
+notimeoutbin="$(make_notimeoutbin)" || exit 1
 cp "$MOCKBIN/claude" "$notimeoutbin/claude"
 if PATH="$notimeoutbin" command -v timeout >/dev/null 2>&1 || PATH="$notimeoutbin" command -v gtimeout >/dev/null 2>&1; then
   echo "  skip [timeout-still-resolves] (cannot hide timeout/gtimeout on this platform)"
@@ -280,7 +269,7 @@ clean
 echo "H2b) darwin-sim without timeout/gtimeout and without claude SKIP unmeasured (exit 0)"
 newsb
 unset FLOW_EVAL_UNBOUNDED
-notimeoutbin="$(make_notimeoutbin)"
+notimeoutbin="$(make_notimeoutbin)" || exit 1
 if PATH="$notimeoutbin" command -v timeout >/dev/null 2>&1 || PATH="$notimeoutbin" command -v gtimeout >/dev/null 2>&1; then
   echo "  skip [timeout-still-resolves] (cannot hide timeout/gtimeout on this platform)"
 elif PATH="$notimeoutbin" command -v claude >/dev/null 2>&1; then
@@ -303,7 +292,7 @@ nonce_line="$(printf "%s" "$prompt" | grep -oE "GATE-EVAL-[A-Za-z0-9-]+: FLAG" |
 marker="${nonce_line% FLAG}"
 printf "%s PASS\n" "$marker"
 '
-notimeoutbin="$(make_notimeoutbin)"
+notimeoutbin="$(make_notimeoutbin)" || exit 1
 cp "$MOCKBIN/claude" "$notimeoutbin/claude"
 if PATH="$notimeoutbin" command -v timeout >/dev/null 2>&1 || PATH="$notimeoutbin" command -v gtimeout >/dev/null 2>&1; then
   echo "  skip [timeout-still-resolves] (cannot hide timeout/gtimeout on this platform)"
@@ -320,10 +309,13 @@ clean
 echo "H4) --report on darwin-sim + no timeout does not hit the refuse-guard"
 newsb
 unset FLOW_EVAL_UNBOUNDED
-notimeoutbin="$(make_notimeoutbin)"
+notimeoutbin="$(make_notimeoutbin)" || exit 1
 if PATH="$notimeoutbin" command -v timeout >/dev/null 2>&1 || PATH="$notimeoutbin" command -v gtimeout >/dev/null 2>&1; then
   echo "  skip [timeout-still-resolves] (cannot hide timeout/gtimeout on this platform)"
 else
+  help_out="$(PATH="$notimeoutbin" bash "$RUN" --help 2>&1)"; help_rc=$?
+  ck 0 "$help_rc" "help starts on the isolated PATH"
+  has "$help_out" "usage: bash flow.sh" "help emitted its body on the isolated PATH"
   out="$(FLOW_EVAL_FORCE_DARWIN=1 PATH="$notimeoutbin" bash "$RUN" eval --report 2>&1)"; rc=$?
   ck 1 "$rc" "--report with no batch still exits 1 (offline)"
   no  "$out" "REFUSED" "--report did not hit the live-eval refuse-guard"
@@ -667,7 +659,7 @@ clean
 
 echo "R-B) --stage routing skips cleanly with zero calls when claude is absent"
 newsb
-fakebin="$(make_fixturebin noclaude)"
+fakebin="$(make_fixturebin noclaude)" || exit 1
 if PATH="$fakebin" command -v claude >/dev/null 2>&1; then
   echo "  skip [claude-absent] (platform still resolves claude outside /usr/bin,/bin; cannot hide it here)"
 else
@@ -754,7 +746,7 @@ clean
 # ---------- CV) converge modality: repo-state gap-detection judge (mocked engine) ----------
 echo "CV-0) --stage converge skips cleanly with zero calls when claude is absent"
 newsb
-fakebin="$(make_fixturebin noclaude)"
+fakebin="$(make_fixturebin noclaude)" || exit 1
 if PATH="$fakebin" command -v claude >/dev/null 2>&1; then
   echo "  skip [claude-absent] (platform still resolves claude outside /usr/bin,/bin; cannot hide it here)"
 else
@@ -871,7 +863,7 @@ newsb
 rdir="$SB/replay"
 write_synth_replay "$rdir" "TESTREPLAYNONCE" "$grsha" "fcda" "PASS" 1
 export FLOW_EVAL_REPLAY_DIR="$rdir"
-fakebin="$(make_fixturebin noclaude)"
+fakebin="$(make_fixturebin noclaude)" || exit 1
 if PATH="$fakebin" command -v claude >/dev/null 2>&1; then
   echo "  skip [claude-absent-replay] (cannot hide claude on this platform)"
 else
@@ -947,7 +939,7 @@ unset FLOW_EVAL_UNBOUNDED
 rdir="$SB/replay"
 write_synth_replay "$rdir" "TESTREPLAYNONCE" "$grsha" "fcda" "PASS" 1
 export FLOW_EVAL_REPLAY_DIR="$rdir"
-notimeoutbin="$(make_notimeoutbin)"
+notimeoutbin="$(make_notimeoutbin)" || exit 1
 cp "$MOCKBIN/claude" "$notimeoutbin/claude" 2>/dev/null || true
 if PATH="$notimeoutbin" command -v timeout >/dev/null 2>&1 || PATH="$notimeoutbin" command -v gtimeout >/dev/null 2>&1; then
   echo "  skip [timeout-still-resolves] (cannot hide timeout/gtimeout on this platform)"
