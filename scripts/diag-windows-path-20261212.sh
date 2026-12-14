@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline H4 control and tail-only fixture contrast; no live eval, release or retry.
+# Offline startup-versus-report contrast; no live eval, release or retry.
 set -euo pipefail
 test "$#" -eq 1
 repo="${1%/skills/flow/runner/flow.sh}"
@@ -93,8 +93,25 @@ trap 'rm -f -- "$probe"; rm -rf -- "$tmp"' EXIT
 # Reuse only the shipped suite's fixture setup. No live eval, retry or credentials.
 awk '/^# ---------- A\)/ { exit }; { print }' "$suite" > "$probe"
 cat >> "$probe" <<'EOS'
+stderr_class() {
+  local value
+  value="$(< "$1")"
+  case "$value" in
+    *'requires working Python'*'sqlite3'*) printf runtime_python ;;
+    *'required harness cannot start'*) printf runtime_harness_launch ;;
+    *'required harness missing'*) printf runtime_harness_missing ;;
+    *'graph ordering is required'*|*'FLOW_HARNESS_DISABLE is no longer supported'*) printf runtime_policy ;;
+    *'attestations.sh'*'No such file'*) printf include_missing ;;
+    *'error while loading shared libraries'*|*'cannot execute: required file not found'*) printf loader_error ;;
+    *'command not found'*) printf missing_command ;;
+    *'No such file or directory'*) printf missing_path ;;
+    *'unbound variable'*) printf unbound_variable ;;
+    '') printf none ;;
+    *) printf other ;;
+  esac
+}
 report_paths() {
-  local mode="$1" rc result class stderr_file stderr_present
+  local mode="$1" rc result class stderr_file diag help_rc=0 help_marker=0
   local -a checks=(bash dirname tail)
   local tool
   for tool in "${checks[@]}"; do
@@ -106,12 +123,16 @@ report_paths() {
     esac
     printf 'mode=%s kind=tool tool=%s rc=%s\n' "$mode" "$tool" "$rc"
   done
+  stderr_file="$TMPDIR/help-$mode.stderr"
+  result="$(bash "$RUN" --help 2>"$stderr_file")" || help_rc=$?
+  case "$result" in *'usage: bash flow.sh'*) help_marker=1 ;; esac
+  diag="$(stderr_class "$stderr_file")"
+  printf 'mode=%s kind=help rc=%s marker=%s stderr=%s\n' "$mode" "$help_rc" "$help_marker" "$diag"
   rc=0
   stderr_file="$TMPDIR/report-$mode.stderr"
   result="$(FLOW_EVAL_FORCE_DARWIN=1 bash "$RUN" eval --report 2>"$stderr_file")" || rc=$?
-  stderr_present=0
-  [ ! -s "$stderr_file" ] || stderr_present=1
-  printf 'mode=%s kind=stderr present=%s\n' "$mode" "$stderr_present"
+  diag="$(stderr_class "$stderr_file")"
+  printf 'mode=%s kind=report_stderr class=%s\n' "$mode" "$diag"
   case "$result" in
     *'no complete batch found'*) class=report_empty ;;
     *'attestations.sh'*'No such file'*) class=include_missing ;;
@@ -123,7 +144,7 @@ report_paths() {
     *) class=other ;;
   esac
   printf 'mode=%s kind=report rc=%s class=%s\n' "$mode" "$rc" "$class"
-  test "$rc" -eq 1 && test "$class" = report_empty
+  test "$help_rc" -eq 0 && test "$help_marker" -eq 1 && test "$rc" -eq 1 && test "$class" = report_empty
 }
 newsb
 unset FLOW_EVAL_UNBOUNDED
@@ -164,6 +185,6 @@ bash -n "$probe"
 # Never print raw command output, stderr, or paths.
 report_rc=0
 bash "$probe" >"$tmp/report.out" 2>"$tmp/report.err" || report_rc=$?
-awk '/^mode=(native|reduced|corrected) kind=tool tool=(bash|dirname|tail) rc=[0-9]+$/ || /^mode=(native|reduced|corrected) kind=stderr present=[01]$/ || /^mode=(native|reduced|corrected) kind=report rc=[0-9]+ class=(report_empty|include_missing|loader_error|missing_command|missing_path|unexpected_refusal|empty|other)$/ || /^reduced_fixture_invariant=(pass|failed)$/ || /^comparison native=[0-9]+ reduced=[0-9]+ corrected=[0-9]+$/ {print}' "$tmp/report.out"
+awk '/^mode=(native|reduced|corrected) kind=tool tool=(bash|dirname|tail) rc=[0-9]+$/ || /^mode=(native|reduced|corrected) kind=help rc=[0-9]+ marker=[01] stderr=(runtime_python|runtime_harness_launch|runtime_harness_missing|runtime_policy|include_missing|loader_error|missing_command|missing_path|unbound_variable|none|other)$/ || /^mode=(native|reduced|corrected) kind=report_stderr class=(runtime_python|runtime_harness_launch|runtime_harness_missing|runtime_policy|include_missing|loader_error|missing_command|missing_path|unbound_variable|none|other)$/ || /^mode=(native|reduced|corrected) kind=report rc=[0-9]+ class=(report_empty|include_missing|loader_error|missing_command|missing_path|unexpected_refusal|empty|other)$/ || /^reduced_fixture_invariant=(pass|failed)$/ || /^comparison native=[0-9]+ reduced=[0-9]+ corrected=[0-9]+$/ {print}' "$tmp/report.out"
 printf 'probe_rc=%s\n' "$report_rc"
 exit "$report_rc"
