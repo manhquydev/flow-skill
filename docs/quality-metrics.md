@@ -13,11 +13,11 @@ Pending publication (release target). Notes live in [`npm-wrapper/CHANGELOG.md`]
 |---|---|---|
 | **npm package** | 1.1.0 | ships skill v1.1.0; install `npx @manhquy/flow-skill@latest` after publish |
 | **Skill product in tarball** | 1.1.0 | SKILL.md / skills-manifest.json / manifest-hashes.json |
-| **Stable dist-tag** | `latest` = 1.0.1 (pending) | moves to this pairing on non-prerelease `npm@1.1.0` publish |
+| **Stable dist-tag** | `latest` = 1.0.1 | moves to this pairing on non-prerelease `npm@1.1.0` publish |
 
 ## npm-wrapper v1.0.1 + skill v1.0.1 — eval-grader isolation + runner hash re-pin (2026-11-10)
 
-Prior pairing (stable, published 2026-11-27). Notes live in [`npm-wrapper/CHANGELOG.md`](../npm-wrapper/CHANGELOG.md) (1.0.1). Dist-tag **`latest`** moved to this pairing on `npm@1.0.1` publish.
+Prior pairing (stable). Notes live in [`npm-wrapper/CHANGELOG.md`](../npm-wrapper/CHANGELOG.md) (1.0.1). Dist-tag **`latest`** moved to this pairing on `npm@1.0.1` publish.
 
 | Axis | Value | Notes |
 |---|---|---|
