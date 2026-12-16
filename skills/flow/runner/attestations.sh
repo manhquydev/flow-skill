@@ -107,7 +107,7 @@ _att_git_passive_config() {
   _att_git config --includes --name-only --get-regexp '^filter\..*\.(clean|process|smudge)$' >/dev/null 2>&1 || rc=$?
   [ "$rc" = 1 ] || return 1
   # A submodule may have its own filters and configuration; do not inspect it.
-  index="$(_att_git ls-files --stage 2>/dev/null)" || return 1
+  index="$(_att_git ls-files --stage -- ':(top)' 2>/dev/null)" || return 1
   case $'\n'"$index" in *$'\n160000 '*) return 1 ;; esac
 }
 _att_git_ok() { command -v git >/dev/null 2>&1 && _att_git rev-parse --is-inside-work-tree >/dev/null 2>&1; }

@@ -295,6 +295,61 @@ GIT_CONFIG_NOSYSTEM=0 GIT_CONFIG_SYSTEM="$system_cfg" check_evidence done unknow
 rm -f "$system_cfg"
 check_evidence done pass pass verified
 
+# Indexed submodules (160000) may carry their own filter drivers.
+# Verify both repo-root and monorepo-subdirectory views refuse before inspecting
+# the submodule, without running its configured clean filter.
+make_filter_submodule() { # $1 dir -> prints submodule HEAD sha
+  local sm="$1"
+  mkdir -p "$sm"
+  git -C "$sm" init -q
+  git -C "$sm" config user.email "t@example.com"
+  git -C "$sm" config user.name "T"
+  printf '*.txt filter=fixture\n' > "$sm/.gitattributes"
+  printf 'hello\n' > "$sm/file.txt"
+  git -C "$sm" add -A && git -C "$sm" commit -qm "submod init"
+  git -C "$sm" rev-parse HEAD | tr -d '\r'
+}
+arm_filter_submodule() { # $1 dir - configure clean filter and dirty a tracked file
+  local sm="$1"
+  git -C "$sm" config filter.fixture.clean 'printf x > .submod-filter-ran; cat'
+  # Same byte length with a distinct mtime forces Git to run the clean filter if inspected.
+  printf 'world\n' > "$sm/file.txt"
+  touch -t 202001010000 "$sm/file.txt"
+}
+
+sub_sha="$(make_filter_submodule "$SB/submod")"
+git -C "$SB" update-index --add --cacheinfo "160000,$sub_sha,submod"
+ck 0 "$?" "index root-level submodule"
+arm_filter_submodule "$SB/submod"
+check_evidence done unknown unknown unverified
+ck "" "$(test ! -f "$SB/submod/.submod-filter-ran" || printf yes)" "root-level submodule clean filter does not run"
+git -C "$SB" rm --cached -f -q submod
+rm -rf "$SB/submod"
+check_evidence done pass pass verified
+
+mono="$(mktemp -d)"
+mkdir -p "$mono/repo/subproject/cards" \
+  "$mono/repo/subproject/.flow/attestations/semantic_gate" \
+  "$mono/repo/subproject/.flow/attestations/live_verify"
+cp "$SB/cards/C-001.md" "$mono/repo/subproject/cards/C-001.md"
+cp "$sr" "$mono/repo/subproject/.flow/attestations/semantic_gate/card-C-001.receipt"
+cp "$lr" "$mono/repo/subproject/.flow/attestations/live_verify/card-C-001.receipt"
+git -C "$mono/repo" init -q
+git -C "$mono/repo" config user.email "t@example.com"
+git -C "$mono/repo" config user.name "T"
+mono_sub_sha="$(make_filter_submodule "$mono/repo/submod")"
+git -C "$mono/repo" add subproject/cards/C-001.md
+git -C "$mono/repo" update-index --add --cacheinfo "160000,$mono_sub_sha,submod"
+ck 0 "$?" "index sibling submodule in monorepo"
+git -C "$mono/repo" commit -qm "monorepo with sibling submodule"
+mono_rev="$(git -C "$mono/repo" rev-parse HEAD | tr -d '\r')"
+arm_filter_submodule "$mono/repo/submod"
+export FLOW_PROJECT_ROOT="$mono/repo/subproject"
+check_evidence done unknown unknown unverified "$mono_rev"
+export FLOW_PROJECT_ROOT="$SB"
+ck "" "$(test ! -f "$mono/repo/submod/.submod-filter-ran" || printf yes)" "sibling submodule clean filter does not run from monorepo subdirectory"
+rm -rf "$mono"
+
 awk '{sub(/\r$/, ""); printf "%s\r\n", $0}' "$SB/bin/owner_card_live.txt" > "$SB/.flow/fixture-crlf"
 cat "$SB/.flow/fixture-crlf" > "$SB/bin/owner_card_live.txt"
 # Model an already checked-out CRLF file, not an unrefreshed stat-cache edit.
