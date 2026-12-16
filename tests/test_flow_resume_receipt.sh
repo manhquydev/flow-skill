@@ -284,7 +284,27 @@ ck "" "$(test ! -f "$SB/.flow/fixture-ran" || printf yes)" "receipt observation 
 
 git -C "$SB" config filter.fixture.clean cat
 check_evidence done unknown unknown unverified
+# Legacy GIT_CONFIG hides repo config from git-config while git-status ignores
+# it and still executes repo clean filters. Verify both file and empty values
+# still refuse without running an armed repo clean filter.
+empty_cfg_path="$SB/.flow/empty.gitconfig"
+: > "$empty_cfg_path"
+empty_cfg="$empty_cfg_path"
+if command -v cygpath >/dev/null 2>&1; then empty_cfg="$(cygpath -m "$empty_cfg")"; fi
+GIT_CONFIG="$empty_cfg" check_evidence done unknown unknown unverified
+GIT_CONFIG="" check_evidence done unknown unknown unverified
+git -C "$SB" config filter.fixture.clean 'printf x > .flow/repo-filter-ran; cat'
+printf 'src/app.py filter=fixture\n' >> "$SB/.gitattributes"
+printf 'v2\n' > "$SB/src/app.py"
+touch -t 202001010000 "$SB/src/app.py"
+GIT_CONFIG="$empty_cfg" check_evidence done unknown unknown unverified
+ck "" "$(test ! -f "$SB/.flow/repo-filter-ran" || printf yes)" "repo clean filter does not run with GIT_CONFIG file"
+rm -f "$SB/.flow/repo-filter-ran"
+GIT_CONFIG="" check_evidence done unknown unknown unverified
+ck "" "$(test ! -f "$SB/.flow/repo-filter-ran" || printf yes)" "repo clean filter does not run with empty GIT_CONFIG"
+rm -f "$empty_cfg_path" "$SB/.flow/repo-filter-ran"
 git -C "$SB" config --unset filter.fixture.clean
+git -C "$SB" restore --worktree -- .gitattributes src/app.py
 
 # A system driver is visible even with a clean repo and private HOME.
 # The test does not set any filter attribute or run the configured filter.
@@ -323,6 +343,8 @@ ck 0 "$?" "index root-level submodule"
 arm_filter_submodule "$SB/submod"
 check_evidence done unknown unknown unverified
 ck "" "$(test ! -f "$SB/submod/.submod-filter-ran" || printf yes)" "root-level submodule clean filter does not run"
+GIT_LITERAL_PATHSPECS=1 check_evidence done unknown unknown unverified
+ck "" "$(test ! -f "$SB/submod/.submod-filter-ran" || printf yes)" "root-level submodule clean filter does not run with GIT_LITERAL_PATHSPECS=1"
 git -C "$SB" rm --cached -f -q submod
 rm -rf "$SB/submod"
 check_evidence done pass pass verified
@@ -346,8 +368,10 @@ mono_rev="$(git -C "$mono/repo" rev-parse HEAD | tr -d '\r')"
 arm_filter_submodule "$mono/repo/submod"
 export FLOW_PROJECT_ROOT="$mono/repo/subproject"
 check_evidence done unknown unknown unverified "$mono_rev"
-export FLOW_PROJECT_ROOT="$SB"
 ck "" "$(test ! -f "$mono/repo/submod/.submod-filter-ran" || printf yes)" "sibling submodule clean filter does not run from monorepo subdirectory"
+GIT_LITERAL_PATHSPECS=1 check_evidence done unknown unknown unverified "$mono_rev"
+export FLOW_PROJECT_ROOT="$SB"
+ck "" "$(test ! -f "$mono/repo/submod/.submod-filter-ran" || printf yes)" "sibling submodule clean filter does not run from monorepo subdirectory with GIT_LITERAL_PATHSPECS=1"
 rm -rf "$mono"
 
 awk '{sub(/\r$/, ""); printf "%s\r\n", $0}' "$SB/bin/owner_card_live.txt" > "$SB/.flow/fixture-crlf"
