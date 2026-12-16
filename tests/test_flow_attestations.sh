@@ -258,6 +258,93 @@ ck_status_output "card invalid" 3 "$rc" "$out" \
   "live_verify card C-001: invalid"
 rm -rf "$SB"
 
+echo "K) path survival contrast: valid empty/card-only diff stays current vs unreadable base fails closed"
+# K1: genuinely empty tree diff (distinct commits via --allow-empty) survives unrelated HEAD advance
+setup_repo
+base="$(git -C "$SB" rev-parse HEAD)"
+git -C "$SB" commit --allow-empty -qm "empty_card_rev"
+rev_empty="$(git -C "$SB" rev-parse HEAD)"
+bash "$RUN" attest semantic --card C-001 --base "$base" --revision "$rev_empty" --owner bin/owner_semantic_card.txt >/dev/null; ck 0 $? "mint on valid empty tree diff"
+printf 'unrelated note\n' > "$SB/README.md"
+git -C "$SB" add README.md && git -C "$SB" commit -qm "unrelated_head_advance"
+out="$(bash "$RUN" attest status C-001 2>/dev/null)"; rc=$?
+ck_status_output "valid empty diff survives advance" 3 "$rc" "$out" \
+  "auto: INACTIVE" \
+  "semantic_gate card C-001: current" \
+  "live_verify card C-001: missing"
+bash "$RUN" attest semantic --stage 05-contract --revision HEAD --owner bin/owner_semantic_stage.txt >/dev/null; ck 0 $? "stage mint for empty-diff auto check"
+bash "$RUN" auto >/dev/null; ck 0 $? "auto activates for empty-diff check"
+bash "$RUN" check C-001 >/dev/null 2>&1; ck 0 $? "auto check passes when empty-diff receipt survives"
+
+# K2: missing/unreachable 40-hex subject_base fails closed to stale when diff-tree fails
+rp="$SB/.flow/attestations/semantic_gate/card-C-001.receipt"
+awk '{sub(/^subject_base: .*/, "subject_base: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"); print}' "$rp" > "$rp.tmp" && mv "$rp.tmp" "$rp"
+out="$(bash "$RUN" attest status C-001 2>/dev/null)"; rc=$?
+has "$out" '^semantic_gate card C-001: stale$' "missing 40-hex base reports stale"
+out_chk="$(bash "$RUN" check C-001 2>&1)"; ck 1 $? "auto check fails closed on missing 40-hex base"
+has "$out_chk" 'BLOCK: card C-001 needs current semantic_gate receipt' "auto check blocks stale missing-base receipt"
+rm -rf "$SB"
+
+# K3: card-only diff (non-contract Evidence edit in base..rev) survives unrelated HEAD advance
+setup_repo
+base="$(git -C "$SB" rev-parse HEAD)"
+awk '{sub(/^\(empty until done\)$/, "$ echo ok -> 0 PASS"); print}' "$SB/cards/C-001.md" > "$SB/cards/C-001.md.tmp" \
+  && mv "$SB/cards/C-001.md.tmp" "$SB/cards/C-001.md"
+git -C "$SB" add cards/C-001.md && git -C "$SB" commit -qm "card_evidence_only"
+rev_card="$(git -C "$SB" rev-parse HEAD)"
+bash "$RUN" attest semantic --card C-001 --base "$base" --revision "$rev_card" --owner bin/owner_semantic_card.txt >/dev/null; ck 0 $? "mint on card-only diff"
+printf 'unrelated note\n' > "$SB/README.md"
+git -C "$SB" add README.md && git -C "$SB" commit -qm "unrelated_after_card_only"
+out="$(bash "$RUN" attest status C-001 2>/dev/null)"; rc=$?
+ck_status_output "card-only diff survives advance" 3 "$rc" "$out" \
+  "auto: INACTIVE" \
+  "semantic_gate card C-001: current" \
+  "live_verify card C-001: missing"
+rm -rf "$SB"
+
+# K4: shallow clone (--depth=2) truncating subject_base while subject_revision and HEAD exist fails closed
+setup_repo
+base="$(git -C "$SB" rev-parse HEAD)"
+mkdir -p "$SB/src"; printf 'v1\n' > "$SB/src/app.py"
+git -C "$SB" add -A && git -C "$SB" commit -qm "c1_reviewed_rev"
+rev_code="$(git -C "$SB" rev-parse HEAD)"
+bash "$RUN" attest semantic --card C-001 --base "$base" --revision "$rev_code" --owner bin/owner_semantic_card.txt >/dev/null; ck 0 $? "mint before shallow clone"
+printf 'unrelated\n' > "$SB/README.md"
+git -C "$SB" add README.md && git -C "$SB" commit -qm "c2_unrelated_head"
+bash "$RUN" attest semantic --stage 05-contract --revision HEAD --owner bin/owner_semantic_stage.txt >/dev/null; ck 0 $? "stage mint before shallow clone"
+bash "$RUN" auto >/dev/null; ck 0 $? "auto active before shallow clone"
+# Full repo control: base is readable so receipt survives unrelated commit
+out_full="$(bash "$RUN" attest status C-001 2>/dev/null)"
+has "$out_full" '^semantic_gate card C-001: current$' "full repo control keeps receipt current"
+bash "$RUN" check C-001 >/dev/null 2>&1; ck 0 $? "full repo control auto check passes"
+
+SHALLOW="${SB}-shallow"
+rm -rf "$SHALLOW"
+git clone --no-local --depth=2 -q "$SB" "$SHALLOW"
+ck 0 $? "shallow clone depth=2 succeeds"
+br="$(git -C "$SB" rev-parse --abbrev-ref HEAD | tr -d '\r')"
+git -C "$SHALLOW" checkout -q -B "$br"
+cp -R "$SB/.flow" "$SHALLOW/.flow"
+git -C "$SHALLOW" cat-file -e "${rev_code}^{commit}" 2>/dev/null; ck 0 $? "shallow repo retains subject_revision"
+if git -C "$SHALLOW" cat-file -e "${base}^{commit}" 2>/dev/null; then
+  ck 1 0 "shallow repo truncated subject_base"
+else
+  ck 0 0 "shallow repo truncated subject_base"
+fi
+export FLOW_PROJECT_ROOT="$SHALLOW"
+out_sh="$(bash "$RUN" attest status C-001 2>/dev/null)"
+has "$out_sh" '^semantic_gate card C-001: stale$' "shallow repo missing subject_base fails closed to stale"
+out_sh_chk="$(bash "$RUN" check C-001 2>&1)"; ck 1 $? "shallow repo auto check fails closed"
+has "$out_sh_chk" 'BLOCK: card C-001 needs current semantic_gate receipt' "shallow repo auto check blocks stale receipt"
+rm -rf "$SHALLOW"
+
+# K5: reviewed path deleted after subject_revision becomes stale
+export FLOW_PROJECT_ROOT="$SB"
+git -C "$SB" rm -q src/app.py && git -C "$SB" commit -qm "c3_delete_reviewed_path"
+out_del="$(bash "$RUN" attest status C-001 2>/dev/null)"
+has "$out_del" '^semantic_gate card C-001: stale$' "deleted reviewed path becomes stale"
+rm -rf "$SB"
+
 echo
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

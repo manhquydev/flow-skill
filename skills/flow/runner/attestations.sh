@@ -1544,20 +1544,34 @@ _att_receipt_status() { # $1 path -> current|missing|stale|invalid|red|blocked-a
 }
 
 _att_card_paths_survive() { # base rev head cardid
-  local base="$1" rev="$2" head="$3" id="$4" p mode_rev mode_head oid_rev oid_head
+  local base="${1:-}" rev="${2:-}" head="${3:-}" id="${4:-}" p mode_rev mode_head oid_rev oid_head diff_out ls_rev ls_head
+  case "$base" in ''|-*) return 1 ;; esac
+  case "$rev" in ''|-*) return 1 ;; esac
+  case "$head" in ''|-*) return 1 ;; esac
+  # Fail closed when git cannot read base..rev (e.g. shallow history or missing object);
+  # keep exit 0 for a genuinely empty diff when diff-tree succeeds.
+  diff_out="$(_att_git diff-tree -r --name-only "$base" "$rev" 2>/dev/null)" || return 1
   # name-only: each line is the path (not name-status $2)
   while IFS= read -r p; do
     p="$(printf '%s' "$p" | tr -d '\r')"
     [ -z "$p" ] && continue
     case "$p" in "cards/${id}.md") continue ;; esac
-    mode_rev="$(_att_git ls-tree "$rev" -- "$p" 2>/dev/null | awk '{print $1}')"
-    oid_rev="$(_att_git ls-tree "$rev" -- "$p" 2>/dev/null | awk '{print $3}')"
-    mode_head="$(_att_git ls-tree "$head" -- "$p" 2>/dev/null | awk '{print $1}')"
-    oid_head="$(_att_git ls-tree "$head" -- "$p" 2>/dev/null | awk '{print $3}')"
+    ls_rev="$(_att_git ls-tree "$rev" -- "$p" 2>/dev/null)" || return 1
+    ls_head="$(_att_git ls-tree "$head" -- "$p" 2>/dev/null)" || return 1
+    mode_rev=""; oid_rev=""
+    if [ -n "$ls_rev" ]; then
+      mode_rev="$(printf '%s\n' "$ls_rev" | awk '{print $1}')"
+      oid_rev="$(printf '%s\n' "$ls_rev" | awk '{print $3}')"
+    fi
+    mode_head=""; oid_head=""
+    if [ -n "$ls_head" ]; then
+      mode_head="$(printf '%s\n' "$ls_head" | awk '{print $1}')"
+      oid_head="$(printf '%s\n' "$ls_head" | awk '{print $3}')"
+    fi
     [ -n "$mode_rev" ] && [ -n "$oid_rev" ] || return 1
     [ "$mode_rev" = "$mode_head" ] && [ "$oid_rev" = "$oid_head" ] || return 1
   done <<EOF
-$(_att_git diff-tree -r --name-only "$base" "$rev" 2>/dev/null)
+$diff_out
 EOF
   return 0
 }
