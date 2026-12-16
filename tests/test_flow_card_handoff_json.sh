@@ -162,6 +162,27 @@ except Exception as e:
     print(f"FAIL: {e}")
 ' "$out_done_json")"
 ck "PASS" "$py_check_done" "done card JSON schema valid with status done"
+out_evidence="$(bash "$RUN" handoff-evidence C-002)"; rc_evidence=$?
+ck 0 "$rc_evidence" "handoff evidence reads the same C-002 without modifying v1"
+py_evidence="$("$py" -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["kind"] == "card.handoff-evidence" and d["schema_version"] == 1
+assert d["card_id"] == "C-002" and d["card_state"] == "done"
+assert d["semantic"] == "missing" and d["live"] == "missing"
+assert d["result"] == "unverified"
+print("PASS")
+' "$out_evidence")"
+ck "PASS" "$py_evidence" "done metadata with missing receipts is not verified"
+ck "$out_done_json" "$(bash "$RUN" resume --card C-002 --json 2>&1)" "v1 bytes unchanged after the evidence view"
+out_bad_id="$(bash "$RUN" handoff-evidence C-002x 2>/dev/null)"; rc_bad_id=$?
+ck 2 "$rc_bad_id" "evidence rejects nonnumeric card suffix"
+ck "" "$out_bad_id" "evidence usage error is stderr only"
+out_no_card="$(bash "$RUN" handoff-evidence C-999 2>/dev/null)"; rc_no_card=$?
+ck 1 "$rc_no_card" "evidence does not treat missing card as found"
+ck "" "$out_no_card" "evidence missing-card error is stderr only"
+
+
 
 echo "=== 4. 100% prose output preservation when --json is omitted ==="
 out_prose_done="$(bash "$RUN" resume --card C-002 2>&1)"; rc_prose_done=$?
@@ -268,7 +289,7 @@ src/a.ts
 EOC
 
 # Initialize harness and record decision 0001
-py="$(which python3 2>/dev/null || which python 2>/dev/null)"
+py="$(command -v python3 2>/dev/null || command -v python 2>/dev/null)"
 HARNESS="$ROOT/skills/flow/harness/flow_harness.py"
 if command -v cygpath >/dev/null 2>&1; then
   NATIVE_SB="$(cygpath -m "$SB")"

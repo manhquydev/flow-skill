@@ -40,16 +40,9 @@ G() { bash "$RUN" gate "$1" 2>&1; }
 N() { bash "$RUN" next 2>&1; }
 
 hide_claude_bin() {
-  fakebin="$(mktemp -d)"
-  for d in /usr/bin /bin; do
-    [ -d "$d" ] || continue
-    for f in "$d"/*; do
-      [ -e "$f" ] || continue
-      b="$(basename "$f")"
-      case "$b" in claude|claude.exe|claude.cmd) continue ;; esac
-      [ -e "$fakebin/$b" ] || ln -s "$f" "$fakebin/$b" 2>/dev/null || cp "$f" "$fakebin/$b" 2>/dev/null
-    done
-  done
+  local fakebin
+  fakebin="$(mktemp -d)" || return 1
+  fixture_populate_path "$fakebin" noclaude || return 1
   fixture_add_python "$fakebin" python3 || return 1
   fixture_add_python "$fakebin" python || return 1
   printf '%s' "$fakebin"
@@ -368,7 +361,7 @@ export FLOW_LOG_DISABLE=1
 echo "M) grep -cF unmeasured == 3; PATH-hidden claude eval/routing/converge exit 0"
 n="$(grep -cF 'semantic layer unmeasured on this host' "$RUN")"
 ck "3" "$n" "unmeasured phrase appears exactly 3 times in flow.sh"
-fakebin="$(hide_claude_bin)"
+fakebin="$(hide_claude_bin)" || exit 1
 if PATH="$fakebin" command -v claude >/dev/null 2>&1; then
   echo "  skip [claude-absent] (platform still resolves claude; cannot hide it here)"
 else
