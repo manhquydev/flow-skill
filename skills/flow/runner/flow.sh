@@ -2378,7 +2378,8 @@ with open(out,"wb") as f:
             if p.poll() is None:
                 try: p.kill()
                 except (ProcessLookupError,PermissionError): pass
-            p.wait()
+            try: p.wait(timeout=5)
+            except subprocess.TimeoutExpired: pass
     class Cancelled(Exception): pass
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, lambda signum, frame: (_ for _ in ()).throw(Cancelled()))

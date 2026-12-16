@@ -369,26 +369,28 @@ sleep 5.2
 rm -rf "$SB"
 
 # Darwin/XNU killpg(2) can raise EPERM when pgrp members have transitioned to SZOMB after SIGTERM.
-echo "K3) timeout preserves 124 on zombie-pgrp EPERM and multi-child rapid-exit groups"
+echo "K3) timeout preserves 124 on zombie-pgrp EPERM, live-child EPERM fallback, and multi-child rapid-exit groups"
 case "$(uname -s 2>/dev/null || true)" in
   MINGW*|MSYS*|CYGWIN*) ;;
   *)
-    mkcard "sh -c 'sleep 2; printf leaked > leaked_k3.txt' & echo \$! > gpid_k3.txt; wait"
+    mkcard "sh -c 'sleep 5; printf leaked > leaked_k3.txt' & echo \$! > gpid_k3.txt; wait"
     k3_site="$(mktemp -d)"
     cat > "$k3_site/sitecustomize.py" <<'PY'
 import errno, os, signal
 _marker = os.environ.get("FLOW_TEST_KILLPG_EPERM_MARKER")
+_mode = os.environ.get("FLOW_TEST_KILLPG_EPERM_MODE", "sigkill_zombie")
 if _marker and hasattr(os, "killpg") and hasattr(signal, "SIGKILL"):
     _orig_killpg = os.killpg
     def _darwin_zombie_killpg(pgid, sig):
-        if sig == signal.SIGKILL:
+        if _mode == "both_live" or sig == signal.SIGKILL:
+            if _mode == "sigkill_zombie":
+                try:
+                    _orig_killpg(pgid, sig)
+                except OSError:
+                    pass
             try:
-                _orig_killpg(pgid, sig)
-            except OSError:
-                pass
-            try:
-                with open(_marker, "w") as _mf:
-                    _mf.write("eperm\n")
+                with open(_marker, "a") as _mf:
+                    _mf.write("%s\n" % sig)
             except OSError:
                 pass
             raise PermissionError(errno.EPERM, "Operation not permitted")
@@ -396,7 +398,6 @@ if _marker and hasattr(os, "killpg") and hasattr(signal, "SIGKILL"):
     os.killpg = _darwin_zombie_killpg
 PY
     out="$(FLOW_VERIFY_TIMEOUT=1 FLOW_TEST_KILLPG_EPERM_MARKER="$SB/eperm.fired" PYTHONPATH="$k3_site${PYTHONPATH:+:$PYTHONPATH}" bash "$RUN" card done C-001 2>&1)"; rc=$?
-    rm -rf "$k3_site"
     [ -f "$SB/eperm.fired" ] && ck 0 0 "killpg SIGKILL EPERM injected" || ck 0 1 "killpg SIGKILL EPERM injected"
     ck 1 "$rc" "killpg EPERM timeout still fails gate"
     has "$out" "exited 124" "killpg EPERM timeout diagnostic uses 124"
@@ -406,14 +407,28 @@ PY
     gpid="$(cat "$SB/gpid_k3.txt")"
     if ! kill -0 "$gpid" 2>/dev/null; then ck 0 0 "killpg EPERM grandchild process dead"; else ck 0 1 "killpg EPERM grandchild process dead"; kill "$gpid" 2>/dev/null || true; fi
     rm -rf "$SB"
+
+    # Also exercise live-child EPERM fallback (os.killpg denied on both SIGTERM and SIGKILL -> p.terminate()/p.kill() fallback)
+    mkcard "sleep 5"
+    out="$(FLOW_VERIFY_TIMEOUT=1 FLOW_TEST_KILLPG_EPERM_MODE=both_live FLOW_TEST_KILLPG_EPERM_MARKER="$SB/eperm_live.fired" PYTHONPATH="$k3_site${PYTHONPATH:+:$PYTHONPATH}" bash "$RUN" card done C-001 2>&1)"; rc=$?
+    rm -rf "$k3_site"
+    [ -f "$SB/eperm_live.fired" ] && ck 0 0 "live-child killpg EPERM injected" || ck 0 1 "live-child killpg EPERM injected"
+    ck 1 "$rc" "live-child killpg EPERM fallback fails gate"
+    has "$out" "exited 124" "live-child killpg EPERM fallback reports 124"
+    ev="$(grep 'verify-receipt' "$SB/.flow/events.jsonl" | tail -1)"; has "$ev" '"exit_code":124' "live-child killpg EPERM receipt records 124"
+    rm -rf "$SB"
     ;;
 esac
-mkcard "sh -c 'exit 0' & sh -c 'sleep 0.05; exit 0' & sh -c 'sleep 3' & wait"
+mkcard "sh -c 'exit 0' & sh -c 'sleep 0.05; exit 0' & sh -c 'sleep 5' & echo \$! > gpid_multi.txt; wait"
 out="$(FLOW_VERIFY_TIMEOUT=1 bash "$RUN" card done C-001 2>&1)"; rc=$?
 ck 1 "$rc" "multi-child rapid-exit timeout fails"
 has "$out" "exited 124" "multi-child rapid-exit diagnostic uses 124"
 ev="$(grep 'verify-receipt' "$SB/.flow/events.jsonl" | tail -1)"; has "$ev" '"exit_code":124' "multi-child rapid-exit receipt records 124"
 sleep 0.2
+case "$(uname -s 2>/dev/null || true)" in
+  MINGW*|MSYS*|CYGWIN*) ;;
+  *) gpid_m="$(cat "$SB/gpid_multi.txt")"; if ! kill -0 "$gpid_m" 2>/dev/null; then ck 0 0 "multi-child long sleeper dead"; else ck 0 1 "multi-child long sleeper dead"; kill "$gpid_m" 2>/dev/null || true; fi ;;
+esac
 rm -rf "$SB"
 
 echo "L) secrets redacted in command, diagnostics, raw digest preserved"
