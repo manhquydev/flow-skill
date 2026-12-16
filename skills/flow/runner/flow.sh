@@ -2367,11 +2367,17 @@ with open(out,"wb") as f:
             p.wait()
         else:
             try: os.killpg(p.pid,signal.SIGTERM)
-            except ProcessLookupError: pass
+            except (ProcessLookupError,PermissionError):
+                if p.poll() is None:
+                    try: p.terminate()
+                    except (ProcessLookupError,PermissionError): pass
             try: p.wait(timeout=0.75)
             except subprocess.TimeoutExpired: pass
             try: os.killpg(p.pid,signal.SIGKILL)
-            except ProcessLookupError: pass
+            except (ProcessLookupError,PermissionError): pass
+            if p.poll() is None:
+                try: p.kill()
+                except (ProcessLookupError,PermissionError): pass
             p.wait()
     class Cancelled(Exception): pass
     if hasattr(signal, "SIGTERM"):
