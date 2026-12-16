@@ -44,11 +44,14 @@ hash. Finish or fork in-flight runs before upgrading if you care about their jou
 
 ## Reading a resumed card
 
-`flow resume --card C-NNN` can say “already done” with a current semantic
+`flow resume --card C-NNN` can say `already done` with a current semantic
 receipt and no live receipt. That is not proof that a live check ran. Report
 live verification separately, using only a current `live_verify` pass for the
-same card and revision. If live proof is missing or unverified, say so; do not
-start a probe, mint a receipt, or treat the resume suggestion as permission.
+same card and revision: report `missing` as absent evidence, `red` as a failed
+live check (never as absent evidence), and `stale`, `invalid`, or
+`blocked-attempt` as unverified. Reading resume output is not permission to
+start a probe or mint a receipt; run live verification only when separately
+authorized by the user.
 
 ## Rollback
 
