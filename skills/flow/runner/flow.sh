@@ -1517,6 +1517,93 @@ END {
     "$(_json_str "$raw_risk")"
 }
 
+# An opt-in, observation-only receipt view. A mint or decision is never performed here.
+_card_evidence_input() { # path -> local comparison token, never printed to callers
+  if [ -L "$1" ]; then printf 'invalid'; return; fi
+  if [ ! -e "$1" ]; then printf 'missing'; return; fi
+  if [ ! -f "$1" ]; then printf 'invalid'; return; fi
+  _att_git hash-object --no-filters --stdin 2>/dev/null < "$1" || printf 'unreadable'
+}
+_card_evidence_receipt() { # path kind card-id worktree-state -> finite output vocabulary
+  local state
+  if [ "$4" = unsupported ]; then
+    case "$(_card_evidence_input "$1")" in
+      missing) printf missing ;;
+      invalid) printf invalid ;;
+      *) printf unknown ;;
+    esac
+    return
+  fi
+  state="$(
+    if _att_receipt_status "$1" "$2" card "$3"; then
+      printf '%s\n' "$_ATT_R_verdict"
+    fi
+  )"
+  state="$(printf '%s' "$state" | tr -d '\r')"
+  case "$state" in
+    current$'\n'pass) printf 'pass' ;;
+    current$'\n'override) printf 'override' ;;
+    blocked-attempt) printf 'interrupted' ;;
+    missing|stale|invalid|red) printf '%s' "$state" ;;
+    *) printf 'invalid' ;;
+  esac
+}
+_card_evidence_worktree() {
+  if ! _att_git_passive_config; then printf unsupported
+  elif _att_git_clean_for_attest; then printf clean
+  else printf unverified; fi
+}
+
+cmd_handoff_evidence() (
+  # Subshell isolates read-only Git/diagnostic flags from every existing verb.
+  local id="${1:-}" file sp lp ap head head_json='null' card_state semantic live result=unverified before after wt_before wt_after
+  if [ "$#" -ne 1 ] || ! [[ "$id" =~ ^C-[0-9]{3}$ ]]; then
+    printf 'usage: flow handoff-evidence C-NNN (canonical card ID)\n' >&2
+    return 2
+  fi
+  local _ATT_GIT_READ_ONLY=1
+  _att_strip_git_env
+  export GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0
+  file="$CARDS_DIR/$id.md"
+  if [ ! -f "$file" ] || [ -L "$file" ]; then
+    printf 'handoff-evidence: card not found or not a regular file: %s\n' "$id" >&2
+    return 1
+  fi
+  sp="$(_att_receipt_path semantic_gate card "$id")" || return 1
+  lp="$(_att_receipt_path live_verify card "$id")" || return 1
+  ap="$(_att_attempt_path "$id")" || return 1
+  head="$(_att_full_commit HEAD)"
+  before="$(_card_evidence_input "$file"):$(_card_evidence_input "$sp"):$(_card_evidence_input "$lp")"
+  wt_before="$(_card_evidence_worktree)"
+  card_state="$(awk '
+    /^status:/ { n++; line=$0; sub(/\r$/, "", line); sub(/[ \t]+$/, "", line) }
+    END {
+      if (n != 1) print "unknown"
+      else if (line ~ /^status:[ \t]+done$/) print "done"
+      else print "not_done"
+    }' "$file" 2>/dev/null)" || card_state=unknown
+  card_state="$(printf '%s' "$card_state" | tr -d '\r')"
+  case "$card_state" in done|not_done|unknown) ;; *) card_state=unknown ;; esac
+  semantic="$(_card_evidence_receipt "$sp" semantic_gate "$id" "$wt_before")"
+  if [ -e "$ap" ] || [ -L "$ap" ]; then live=interrupted
+  else live="$(_card_evidence_receipt "$lp" live_verify "$id" "$wt_before")"; fi
+  wt_after="$(_card_evidence_worktree)"
+  after="$(_card_evidence_input "$file"):$(_card_evidence_input "$sp"):$(_card_evidence_input "$lp")"
+  if [ -e "$ap" ] || [ -L "$ap" ]; then live=interrupted; fi
+  if [ "$head" != "$(_att_full_commit HEAD)" ] || [ "$before" != "$after" ] || [ "$wt_before" != "$wt_after" ]; then
+    card_state=unknown; semantic=unknown; live=unknown; result=changed
+  elif [[ "$before" == *unreadable* ]]; then
+    result=unverified
+  elif [[ "$head" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    head_json="\"$head\""
+    if [ "$wt_before" = clean ] && [ "$card_state" = done ] && [ "$live" = pass ]; then
+      case "$semantic" in pass) result=verified ;; override) result=override ;; esac
+    fi
+  fi
+  printf '{"kind":"card.handoff-evidence","schema_version":1,"card_id":"%s","revision":%s,"card_state":"%s","semantic":"%s","live":"%s","result":"%s"}\n' \
+    "$id" "$head_json" "$card_state" "$semantic" "$live" "$result"
+)
+
 cmd_resume() {
   local budget=0
   local resume_card=""
@@ -7650,6 +7737,7 @@ usage: bash flow.sh <command> [args]
                      (command names only, never raw args), in-flight card + dwell, gate state,
                      one NEXT-> line. Read-only, no lock. Run this FIRST when resuming a project.
                      --json: same closed object as status --json.
+  handoff-evidence C-NNN  Read-only card receipt evidence JSON (does not resume or run verify).
   next              Check current gate; unlock next stage (or start at 00)
   assess            Brownfield: scaffold + gate a current-state assessment (flow/00-inspect.md) before planning
   card              Create the next build card (after planning complete)
@@ -7862,6 +7950,13 @@ cmd_usage() {
 if [ -n "${FLOW_LIB_ONLY:-}" ]; then return 0 2>/dev/null || exit 0; fi
 cmd="${1:-status}"
 shift 2>/dev/null || true
+# The evidence verb deliberately enters before graph reads and usage logging:
+# neither a harness database connection nor usage write is needed to check receipts.
+if [ "$cmd" = handoff-evidence ]; then
+  PYTHONDONTWRITEBYTECODE=1 _runtime_required || exit 1
+  cmd_handoff_evidence "$@"
+  exit $?
+fi
 FLOW_LOG_CMD="$cmd"
 FLOW_LOG_ARGS="$*"
 # Attestation privacy: never persist full argv (owner paths / potential secrets).

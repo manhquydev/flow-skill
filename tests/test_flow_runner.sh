@@ -6,6 +6,7 @@
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RUN="$HERE/../skills/flow/runner/flow.sh"
+. "$HERE/fixture_path_lib.sh"
 pass=0; fail=0
 ck() { if [ "$1" = "$2" ]; then echo "  ok   [$3]"; pass=$((pass+1)); else echo "  FAIL [$3] expected $1 got $2"; fail=$((fail+1)); fi; }
 has() { if printf '%s' "$1" | grep -q -e "$2"; then echo "  ok   [$3]"; pass=$((pass+1)); else echo "  FAIL [$3]"; fail=$((fail+1)); fi; }
@@ -151,16 +152,8 @@ if command -v timeout >/dev/null 2>&1 || command -v gtimeout >/dev/null 2>&1; th
   has "$out" "timeout:   full" "timeout/gtimeout present -> full"
 fi
 # PATH-shadow: hide timeout/gtimeout. Do not use FLOW_EVAL_FORCE_DARWIN (eval-only).
-notimeoutbin="$(mktemp -d)"
-for d in /usr/bin /bin; do
-  [ -d "$d" ] || continue
-  for f in "$d"/*; do
-    [ -e "$f" ] || continue
-    b="$(basename "$f")"
-    case "$b" in timeout|timeout.exe|gtimeout|gtimeout.exe) continue ;; esac
-    [ -e "$notimeoutbin/$b" ] || ln -s "$f" "$notimeoutbin/$b" 2>/dev/null || cp "$f" "$notimeoutbin/$b" 2>/dev/null
-  done
-done
+notimeoutbin="$(mktemp -d)" || exit 1
+fixture_populate_path "$notimeoutbin" notimeout || exit 1
 if PATH="$notimeoutbin" command -v timeout >/dev/null 2>&1 || PATH="$notimeoutbin" command -v gtimeout >/dev/null 2>&1; then
   echo "  skip [timeout-still-resolves] (cannot hide timeout/gtimeout on this platform)"
 else
