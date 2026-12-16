@@ -75,6 +75,7 @@ operator-authority-only):
 - rules
 - loop-prep
 - loop-log
+- handoff-evidence
 
 **Default-deny:** any verb not explicitly listed under May-run above is must-ask — this
 includes any verb added to flow after this file was written. When in doubt, ask.

@@ -310,12 +310,45 @@ ck 1 "$rc" "tampered command rejected"
 st="$(sed -n 's/^status: *//p' "$SB/cards/C-001.md" | tr -d '[:space:]')"; ck todo "$st" "tampered card stays todo"
 rm -rf "$SB"
 
+# Keep red diagnostics machine-readable; never print command text, output or receipts.
+k_timeout_detail() {
+  local diag receipt present reason
+  diag="$(printf '%s\n' "$2" | sed -nE 's/^FAIL: verify-command exited ([0-9]{1,3})[[:space:]]*$/\1/p' | head -1)"
+  reason=unclassified
+  if [ -n "$diag" ]; then
+    reason=runner-exit
+  elif printf '%s' "$2" | grep -qF 'verify-command: sha256 calculation failed'; then
+    reason=hash-failed
+  fi
+  present=no
+  receipt=absent
+  if [ -n "$3" ]; then
+    present=yes
+    receipt=unavailable
+    if [ -n "$PY" ]; then
+      receipt="$(printf '%s' "$3" | py_run -c '
+import json, sys
+try:
+    event = json.load(sys.stdin)
+    code = event.get("exit_code") if isinstance(event, dict) else None
+    print(code if type(code) is int and 0 <= code <= 255 else "invalid")
+except (ValueError, UnicodeError):
+    print("invalid")
+' 2>/dev/null)" || receipt=invalid
+    fi
+  fi
+  printf '  K detail: card_rc=%s diagnostic_exit=%s receipt_present=%s receipt_exit=%s class=%s\n' \
+    "$1" "${diag:-absent}" "$present" "$receipt" "$reason"
+}
+
 echo "K) timeout kills command process tree"
 mkcard "sh -c 'sleep 5; printf leaked > leaked.txt' & echo \$! > gpid.txt; wait"
 out="$(FLOW_VERIFY_TIMEOUT=1 bash "$RUN" card done C-001 2>&1)"; rc=$?
+k_before="$fail"
 ck 1 "$rc" "timed-out command fails"
 has "$out" "exited 124" "timeout diagnostic uses 124"
 ev="$(grep 'verify-receipt' "$SB/.flow/events.jsonl" | tail -1)"; has "$ev" '"exit_code":124' "timeout receipt records 124"
+if [ "$fail" -ne "$k_before" ]; then k_timeout_detail "$rc" "$out" "$ev"; fi
 sleep 0.2
 case "$(uname -s 2>/dev/null || true)" in
   MINGW*|MSYS*|CYGWIN*) ;;
