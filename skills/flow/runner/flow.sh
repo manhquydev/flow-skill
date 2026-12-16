@@ -1918,7 +1918,12 @@ cmd_next() {
     if [ -n "$_cur_stage" ] && _att_is_stage "$_cur_stage" 2>/dev/null; then
       _rp="$(_att_receipt_path semantic_gate stage "$_cur_stage" 2>/dev/null || true)"
       if [ -n "$_rp" ]; then
-        _st="$(_att_receipt_status "$_rp" 2>/dev/null || echo missing)"
+        _st="$(_att_receipt_status "$_rp" 2>/dev/null || true)"
+        _st="${_st%$'\r'}"
+        case "$_st" in
+          *[[:space:]]*) _st="$(_att_trim "$_st")" ;;
+        esac
+        [ -n "$_st" ] || _st="missing"
         case "$_st" in
           current) : ;;
           *) echo "WARNING: stage $_cur_stage semantic receipt is $_st (auto will require a current pass; see references/attestations.md)" ;;
