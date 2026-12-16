@@ -1987,6 +1987,17 @@ _att_enforce_card() {
   return 0
 }
 
+_att_status_line() { # $1 label $2 receipt_path — print single status line; fallback to missing only if empty
+  local label="$1" path="$2" rst
+  rst="$(_att_receipt_status "$path" 2>/dev/null || true)"
+  rst="${rst%$'\r'}"
+  case "$rst" in
+    *[[:space:]]*) rst="$(_att_trim "$rst")" ;;
+  esac
+  [ -n "$rst" ] || rst="missing"
+  echo "$label: $rst"
+}
+
 # ---------- cmd_attest ----------
 cmd_attest() {
   case "$ROOT" in
@@ -2045,10 +2056,10 @@ cmd_attest() {
         echo "  branch: ${_ATT_A_integration_branch}"
       fi
       if [ -n "$target" ]; then
-        local sid path kind cst
+        local sid path cst
         if _att_is_stage "$target"; then
           path="$(_att_receipt_path semantic_gate stage "$target")"
-          echo "semantic_gate stage $target: $(_att_receipt_status "$path" 2>/dev/null || echo missing)"
+          _att_status_line "semantic_gate stage $target" "$path"
           if _att_cost_is_stage "$target"; then
             cst="$(_att_cost_status "$(_att_cost_path "$target")" "$target" 2>/dev/null || true)"
             echo "cost stage $target: $cst"
@@ -2061,9 +2072,9 @@ cmd_attest() {
         else
           sid="$(_att_norm_card_id "$target" 2>/dev/null || echo "$target")"
           path="$(_att_receipt_path semantic_gate card "$sid")"
-          echo "semantic_gate card $sid: $(_att_receipt_status "$path" 2>/dev/null || echo missing)"
+          _att_status_line "semantic_gate card $sid" "$path"
           path="$(_att_receipt_path live_verify card "$sid")"
-          echo "live_verify card $sid: $(_att_receipt_status "$path" 2>/dev/null || echo missing)"
+          _att_status_line "live_verify card $sid" "$path"
         fi
       else
         echo "receipts dir: $(_att_dir)"

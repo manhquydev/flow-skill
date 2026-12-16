@@ -153,6 +153,111 @@ else
 fi
 rm -rf "$SB"
 
+ck_status_output() {
+  # $1 label  $2 expected_line_count  $3 actual_rc  $4 stdout  $5..$N required exact lines
+  local label="$1" want_lines="$2" rc="$3" out="$4" norm stray nlines line
+  shift 4
+  ck 0 "$rc" "$label exit 0"
+  norm="$(printf '%s\n' "$out" | tr -d '\r')"
+  stray="$(printf '%s\n' "$norm" | grep -cxF 'missing' || true)"
+  stray="$(printf '%s' "$stray" | tr -d ' \r')"
+  ck 0 "$stray" "$label no stray missing line"
+  nlines="$(printf '%s\n' "$norm" | wc -l | tr -d ' \r')"
+  ck "$want_lines" "$nlines" "$label exact line count"
+  for line in "$@"; do
+    if printf '%s\n' "$norm" | grep -qxF "$line"; then
+      echo "  ok   [$label line: $line]"; pass=$((pass+1))
+    else
+      echo "  FAIL [$label missing exact line: $line]"; fail=$((fail+1))
+    fi
+  done
+}
+
+echo "I) attest status stage output across missing, current, stale, invalid"
+setup_repo
+out="$(bash "$RUN" attest status 05-contract 2>/dev/null)"; rc=$?
+ck_status_output "stage missing" 3 "$rc" "$out" \
+  "auto: INACTIVE" \
+  "semantic_gate stage 05-contract: missing" \
+  "cost stage 05-contract: missing"
+
+bash "$RUN" attest semantic --stage 05-contract --revision HEAD --owner bin/owner_semantic_stage.txt >/dev/null
+out="$(bash "$RUN" attest status 05-contract 2>/dev/null)"; rc=$?
+ck_status_output "stage current" 3 "$rc" "$out" \
+  "auto: INACTIVE" \
+  "semantic_gate stage 05-contract: current" \
+  "cost stage 05-contract: missing"
+
+echo "mutated" >> "$SB/flow/05-contract.md"
+git -C "$SB" add -A && git -C "$SB" commit -qm mutate_stage
+out="$(bash "$RUN" attest status 05-contract 2>/dev/null)"; rc=$?
+ck_status_output "stage stale" 3 "$rc" "$out" \
+  "auto: INACTIVE" \
+  "semantic_gate stage 05-contract: stale" \
+  "cost stage 05-contract: missing"
+
+printf 'not a valid receipt\n' > "$SB/.flow/attestations/semantic_gate/stage-05-contract.receipt"
+out="$(bash "$RUN" attest status 05-contract 2>/dev/null)"; rc=$?
+ck_status_output "stage invalid" 3 "$rc" "$out" \
+  "auto: INACTIVE" \
+  "semantic_gate stage 05-contract: invalid" \
+  "cost stage 05-contract: missing"
+rm -rf "$SB"
+
+echo "J) attest status card output across missing, current, blocked-attempt, stale, red, invalid"
+setup_repo
+out="$(bash "$RUN" attest status C-001 2>/dev/null)"; rc=$?
+ck_status_output "card missing" 3 "$rc" "$out" \
+  "auto: INACTIVE" \
+  "semantic_gate card C-001: missing" \
+  "live_verify card C-001: missing"
+
+base="$(git -C "$SB" rev-parse HEAD)"
+mkdir -p "$SB/src"; printf 'v1\n' > "$SB/src/app.py"
+git -C "$SB" add -A && git -C "$SB" commit -qm code_v1
+bash "$RUN" attest semantic --card C-001 --base "$base" --revision HEAD --owner bin/owner_semantic_card.txt >/dev/null
+bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_live.txt >/dev/null
+out="$(bash "$RUN" attest status C-001 2>/dev/null)"; rc=$?
+ck_status_output "card current" 3 "$rc" "$out" \
+  "auto: INACTIVE" \
+  "semantic_gate card C-001: current" \
+  "live_verify card C-001: current"
+
+: > "$SB/.flow/attestations/live_verify/card-C-001.attempt"
+out="$(bash "$RUN" attest status C-001 2>/dev/null)"; rc=$?
+ck_status_output "card blocked-attempt" 3 "$rc" "$out" \
+  "auto: INACTIVE" \
+  "semantic_gate card C-001: current" \
+  "live_verify card C-001: blocked-attempt"
+rm -f "$SB/.flow/attestations/live_verify/card-C-001.attempt"
+
+printf 'v2\n' > "$SB/src/app.py"
+git -C "$SB" add -A && git -C "$SB" commit -qm code_v2
+out="$(bash "$RUN" attest status C-001 2>/dev/null)"; rc=$?
+ck_status_output "card stale" 3 "$rc" "$out" \
+  "auto: INACTIVE" \
+  "semantic_gate card C-001: stale" \
+  "live_verify card C-001: stale"
+
+printf '#!/usr/bin/env bash\nexit 3\n' > "$SB/bin/live_probe.sh"
+chmod +x "$SB/bin/live_probe.sh"
+git -C "$SB" add -A && git -C "$SB" commit -qm red_probe
+bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_live.txt >/dev/null 2>&1 || true
+out="$(bash "$RUN" attest status C-001 2>/dev/null)"; rc=$?
+ck_status_output "card red" 3 "$rc" "$out" \
+  "auto: INACTIVE" \
+  "semantic_gate card C-001: stale" \
+  "live_verify card C-001: red"
+
+printf 'not a valid receipt\n' > "$SB/.flow/attestations/semantic_gate/card-C-001.receipt"
+printf 'not a valid receipt\n' > "$SB/.flow/attestations/live_verify/card-C-001.receipt"
+out="$(bash "$RUN" attest status C-001 2>/dev/null)"; rc=$?
+ck_status_output "card invalid" 3 "$rc" "$out" \
+  "auto: INACTIVE" \
+  "semantic_gate card C-001: invalid" \
+  "live_verify card C-001: invalid"
+rm -rf "$SB"
+
 echo
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
