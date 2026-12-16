@@ -345,6 +345,68 @@ out_del="$(bash "$RUN" attest status C-001 2>/dev/null)"
 has "$out_del" '^semantic_gate card C-001: stale$' "deleted reviewed path becomes stale"
 rm -rf "$SB"
 
+ck_next_receipt_warn() {
+  # $1 label  $2 want_rc  $3 want_status ("none"|missing|stale|invalid|red)  $4 want_decision  $5 actual_rc  $6 stdout
+  local label="$1" want_rc="$2" want_status="$3" want_decision="$4" rc="$5" out="$6" norm stray warn_cnt want_warn
+  ck "$want_rc" "$rc" "$label exit $want_rc"
+  norm="$(printf '%s\n' "$out" | tr -d '\r')"
+  stray="$(printf '%s\n' "$norm" | grep -cE '^missing($|[[:space:]])' || true)"
+  stray="$(printf '%s' "$stray" | tr -d ' \r')"
+  ck 0 "$stray" "$label no stray missing line"
+  warn_cnt="$(printf '%s\n' "$norm" | grep -c '^WARNING: stage 05-contract semantic receipt' || true)"
+  warn_cnt="$(printf '%s' "$warn_cnt" | tr -d ' \r')"
+  if [ "$want_status" = "none" ]; then
+    ck 0 "$warn_cnt" "$label emits no stage semantic receipt warning"
+  else
+    ck 1 "$warn_cnt" "$label emits single stage semantic receipt warning line"
+    want_warn="WARNING: stage 05-contract semantic receipt is $want_status (auto will require a current pass; see references/attestations.md)"
+    if printf '%s\n' "$norm" | grep -qxF "$want_warn"; then
+      echo "  ok   [$label exact warning: $want_status]"; pass=$((pass+1))
+    else
+      echo "  FAIL [$label missing exact warning: $want_warn]"; fail=$((fail+1))
+    fi
+  fi
+  if printf '%s\n' "$norm" | grep -qxF "$want_decision"; then
+    echo "  ok   [$label decision preserved]"; pass=$((pass+1))
+  else
+    echo "  FAIL [$label missing exact decision: $want_decision]"; fail=$((fail+1))
+  fi
+}
+
+echo "L) flow next stage semantic receipt warning across missing, current, stale, red, invalid, and gate-blocked"
+setup_repo
+next_pass="PASS: stage 05-contract gate clean. Planning is COMPLETE."
+next_fail="FAIL: gate for stage 05-contract is not clean; an earlier stage is still BLOCKED if later files exist."
+
+out="$(bash "$RUN" next 2>/dev/null)"; rc=$?
+ck_next_receipt_warn "next missing" 0 "missing" "$next_pass" "$rc" "$out"
+
+bash "$RUN" attest semantic --stage 05-contract --revision HEAD --owner bin/owner_semantic_stage.txt >/dev/null
+out="$(bash "$RUN" next 2>/dev/null)"; rc=$?
+ck_next_receipt_warn "next current" 0 "none" "$next_pass" "$rc" "$out"
+
+echo "mutated" >> "$SB/flow/05-contract.md"
+git -C "$SB" add -A && git -C "$SB" commit -qm mutate_stage_next
+out="$(bash "$RUN" next 2>/dev/null)"; rc=$?
+ck_next_receipt_warn "next stale" 0 "stale" "$next_pass" "$rc" "$out"
+
+bash "$RUN" attest semantic --stage 05-contract --revision HEAD --owner bin/owner_semantic_stage.txt >/dev/null
+rp="$SB/.flow/attestations/semantic_gate/stage-05-contract.receipt"
+awk '{sub(/verdict: pass/, "verdict: fail"); print}' "$rp" > "$rp.tmp" && mv "$rp.tmp" "$rp"
+out="$(bash "$RUN" next 2>/dev/null)"; rc=$?
+ck_next_receipt_warn "next red" 0 "red" "$next_pass" "$rc" "$out"
+
+printf 'not a valid receipt\n' > "$rp"
+out="$(bash "$RUN" next 2>/dev/null)"; rc=$?
+ck_next_receipt_warn "next invalid" 0 "invalid" "$next_pass" "$rc" "$out"
+
+bash "$RUN" attest semantic --stage 05-contract --revision HEAD --owner bin/owner_semantic_stage.txt >/dev/null
+printf '# 05-contract\n## Gate\n- [ ] pending\n\ncontract body for 05-contract\n' > "$SB/flow/05-contract.md"
+git -C "$SB" add -A && git -C "$SB" commit -qm block_stage_next
+out="$(bash "$RUN" next 2>/dev/null)"; rc=$?
+ck_next_receipt_warn "next gate-blocked stale" 1 "stale" "$next_fail" "$rc" "$out"
+rm -rf "$SB"
+
 echo
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
