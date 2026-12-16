@@ -2,6 +2,11 @@
 
 All notable changes to `@manhquy/flow-skill`. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
+## [1.1.0] - 2026-12-17
+
+- Bundled skill updated to `1.1.0`: read-only `card.handoff/v1` evidence envelope (#119, #140), `ready.report` schema pinning (#114), `verify-command` SHA-256 hash receipts and harness v16 metadata rollup (#112, #138), `flow-cost/v1` cost receipts (#115, #137), macOS/XNU verify-timeout `EPERM` handling (#145), fail-closed `_att_card_paths_survive` Git error checks (#144), single-line receipt status/warning output (#146, #147), and OpenCode/resume documentation (#141, #142).
+- Release & CI hardening: offline pre-publish and strict live post-publish 6-axis coherence gates (#125), cross-OS partitioned release consumer checks (#133), and re-pinned runner SHA-256 manifest hash.
+
 ## [1.0.1] - 2026-11-10
 
 - Bundled skill updated to 1.0.1: eval-grader isolation (live batches judge from a frozen snapshot of grader inputs; mid-batch grader-input changes abort loudly) and runner hash re-pinned after the merge.

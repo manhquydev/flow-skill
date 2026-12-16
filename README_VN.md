@@ -32,8 +32,8 @@ và người chưa biết code học Vibe Coding — chat tự nhiên bằng Ti�
 
 | | |
 |---|---|
-| **Skill product** | Mục tiêu phát hành **v1.0.1** (không phải biên nhận đã phát hành) |
-| **npm installer** | [`@manhquy/flow-skill`](https://www.npmjs.com/package/@manhquy/flow-skill) — mục tiêu phát hành **1.0.1**, kênh dự kiến `latest` (không phải biên nhận đã phát hành) |
+| **Skill product** | Mục tiêu phát hành **v1.1.0** (không phải biên nhận đã phát hành) |
+| **npm installer** | [`@manhquy/flow-skill`](https://www.npmjs.com/package/@manhquy/flow-skill) — mục tiêu phát hành **1.1.0**, kênh dự kiến `latest` (không phải biên nhận đã phát hành) |
 | **Website** | **[flowskill.io.vn](https://flowskill.io.vn)** |
 | **Test / CI** | [`tests/manifest.txt`](tests/manifest.txt) · Ubuntu · macOS · Windows |
 | **License** | MIT |

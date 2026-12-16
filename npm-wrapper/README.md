@@ -106,7 +106,7 @@ After installation completes, restart or reload your coding agent in your projec
 
 | | |
 |---|---|
-| **Release target** | npm **1.0.1** / skill **v1.0.1** — intended channel `latest`; not a publication receipt |
+| **Release target** | npm **1.1.0** / skill **v1.1.0** — intended channel `latest`; not a publication receipt |
 | **Node.js** | `>= 22.14.0` (installer) |
 | **Runtime (Flow v1)** | Python `>= 3.7` from [python.org](https://www.python.org/) (`sqlite3` built in) · Windows: [Git for Windows](https://git-scm.com/) (Git Bash) |
 | **Documentation** | [flowskill.io.vn](https://flowskill.io.vn) |

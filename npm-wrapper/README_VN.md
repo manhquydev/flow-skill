@@ -106,7 +106,7 @@ Sau khi cài đặt hoàn tất, hãy khởi động lại hoặc tải lại co
 
 | | |
 |---|---|
-| **Mục tiêu phát hành** | npm **1.0.1** / skill **v1.0.1** — kênh dự kiến `latest`; không phải biên nhận đã phát hành |
+| **Mục tiêu phát hành** | npm **1.1.0** / skill **v1.1.0** — kênh dự kiến `latest`; không phải biên nhận đã phát hành |
 | **Node.js** | `>= 22.14.0` (trình cài đặt) |
 | **Môi trường chạy (Flow v1)** | Python `>= 3.7` từ [python.org](https://www.python.org/) (`sqlite3` có sẵn) · Windows: [Git for Windows](https://git-scm.com/) (Git Bash) |
 | **Tài liệu** | [flowskill.io.vn](https://flowskill.io.vn) |

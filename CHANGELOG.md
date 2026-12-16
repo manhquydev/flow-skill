@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-17
+- feat(flow): expose read-only card handoff evidence (`card.handoff/v1` closed JSON envelope with secret redaction, receipt currentness metadata, and passive Git guard isolation against `GIT_CONFIG`/`GIT_LITERAL_PATHSPECS`/submodules; PRs #119, #140) and pin the `ready.report` schema contract across states (#114).
+- feat(card,harness): `verify-command` SHA-256 output hash receipts in `.flow/events.jsonl` and SQLite `verify_receipt` rollup with schema v16 epoch/cycle metadata, secret masking, allowlist enforcement, and Windows Job Object / POSIX process-group timeout termination (#112, #138).
+- feat(cost): `flow-cost/v1` stage cost receipts, model-routing checks, and compiled price-table validation in `_att_cost_parse` (#115, #137).
+- feat(release,ci): wire offline pre-publish and strict live post-publish release coherence gates with historical receipt preservation and bounded registry retry (#125), and partition release consumer scenarios across Ubuntu, macOS, and Windows CI gates (#133).
+- fix(runner): handle macOS/XNU zombie-process-group `EPERM` (`PermissionError`) and bound post-kill reaping in `_verify_run_with_timeout` so timed-out `verify-command` trees reliably record exit `124` without weakening timeout enforcement (#145, PR #149).
+- fix(attest): fail closed (`stale`) in `_att_card_paths_survive` when `git diff-tree` or `git ls-tree` exits non-zero on missing or shallow-truncated `subject_base` objects while preserving `current` status on valid empty and card-only diffs (#144, PR #148).
+- fix(attest,next): omit spurious trailing `missing` line in `flow attest status` (#147) and `flow next` stage semantic receipt warnings (#146, PR #151) while keeping gate decisions and exit codes unchanged.
+- docs: document OpenCode installed-skill discovery verification (#141) and clarify resume plus live-verification evidence contracts (#142).
+
 ## [1.0.1] - 2026-11-10
 - feat(eval): live batches judge from a frozen snapshot of grader inputs (gate-rules corpus + manifest + fixture tree, copied to a temp dir outside the working tree at batch start); a mid-batch change to any grader input aborts loudly before further judge calls, with no `done` trailer. Replay staleness hard-fail unchanged; no new dependency; Eval STOP bodies untouched.
 - fix(attest): `_att_chain_verify` temp files (latest-entry index and ledger key index) now call `mktemp` with an explicit `${TMPDIR:-/tmp}/.att-chain*` template, so BSD `mktemp` honors `TMPDIR` on macOS; an invalid/unwritable `TMPDIR` fails closed (`BROKEN`, never a false pass), while an unset `TMPDIR` defaults to `/tmp` and verification proceeds normally; `skills/flow/references/attestations.md` documents the exact six-field link hash order and trailing newline, excluding `v1`.
