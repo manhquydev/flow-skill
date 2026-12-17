@@ -127,6 +127,16 @@ review and CI acceptance are complete; see the [v1 migration guide](https://gith
 1. **Entering a project mid-cycle?** Fresh session and existing `flow/` or `cards/` → run
    resume first (read-only session-story: last session, in-flight + dwell, gate state,
    one `NEXT ->` line). Skip only with live context this session.
+   - **Vietnamese fast-start & cold-resume (`--vi`, disable with `FLOW_NEXT_CARD=0`):** When
+     an operator asks in Vietnamese to start a small web idea, change an existing repo, or
+     resume/check work in a fresh session (without typing another `/flow <verb>`), run **one**
+     read-only call first — `flow.sh resume --vi` (if `flow/` or `cards/` exists) or
+     `flow.sh status --vi` (otherwise) — with **no extra reference-file reads needed** before
+     answering. Relay a brief Vietnamese summary (`bạn`/`mình`), ask **at most ONE** critical
+     missing decision (`quyết định cần chốt`; ask **0** questions when decisions/contracts are
+     already on disk), render **only ONE** advisory card (**Việc tiếp theo** / **Vì sao** /
+     **Bằng chứng còn thiếu** — green tests never substitute for real running proof), and
+     **STOP** without running any mutating command or editing repo files.
 2. **Always call `flow.sh` first** and relay exit + output (`/flow`, `next`, `check`,
    `resume`, `doctor`). Lock BLOCKED → STOP. Treat `PIN v1` and inactive-`auto`
    receipt warnings as host-internal metadata (never dump `PIN v1` as user prose);

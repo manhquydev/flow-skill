@@ -103,6 +103,10 @@ _harness_native() { _native_path "$HARNESS_PY"; }
 # Attestations library (risk, receipts, auto policy) — optional-soft: missing file is fatal for v0.28+.
 # shellcheck source=attestations.sh
 . "$SCRIPT_DIR/attestations.sh"
+# Optional Vietnamese cold-start & session-switch Next-Card slice (FLOW_NEXT_CARD=0 disables;
+# removing next_card_vi.sh degrades cleanly back to baseline status/resume).
+# shellcheck source=next_card_vi.sh
+[ -f "$SCRIPT_DIR/next_card_vi.sh" ] && . "$SCRIPT_DIR/next_card_vi.sh"
 
 # Eval (LLM semantic-gate behavioral harness; opt-in, billable - see 'eval' command).
 # FLOW_EVAL_MANIFEST is a TEST-ONLY override (e.g. a synthetic CRLF manifest fixture) - it does
@@ -1251,6 +1255,13 @@ cmd_status() {
     if [ -n "${2:-}" ]; then usage; exit 2; fi
     _emit_context_json
     return 0
+  elif [ "${1:-}" = "--vi" ] || [ "${1:-}" = "--next-card" ]; then
+    if [ -n "${2:-}" ]; then usage; exit 2; fi
+    if command -v _vi_next_card_enabled >/dev/null 2>&1 && _vi_next_card_enabled; then
+      _emit_vi_next_card "status" ""
+      return $?
+    fi
+    set --
   elif [ -n "${1:-}" ]; then
     usage
     exit 2
@@ -1608,6 +1619,7 @@ cmd_resume() {
   local budget=0
   local resume_card=""
   local opt_json=0
+  local opt_vi=0
 
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -1616,6 +1628,9 @@ cmd_resume() {
         ;;
       --budget)
         budget=1
+        ;;
+      --vi|--next-card)
+        opt_vi=1
         ;;
       --card)
         if [ $# -lt 2 ] || [ -z "$2" ]; then
@@ -1636,8 +1651,28 @@ cmd_resume() {
   done
 
   if [ "$budget" -eq 1 ]; then
-    if [ "$opt_json" -eq 1 ] || [ -n "$resume_card" ]; then
+    if [ "$opt_json" -eq 1 ] || [ -n "$resume_card" ] || [ "$opt_vi" -eq 1 ]; then
       usage; exit 2
+    fi
+  fi
+  if [ "$opt_vi" -eq 1 ] && [ "$opt_json" -eq 1 ]; then
+    usage; exit 2
+  fi
+
+  if [ "$opt_vi" -eq 1 ]; then
+    if [ -n "$resume_card" ]; then
+      case "$resume_card" in
+        C-[0-9]*) ;;
+        *) echo "invalid card id: $resume_card (expected C-NNN)" >&2; exit 2 ;;
+      esac
+      if [ ! -f "$CARDS_DIR/$resume_card.md" ]; then
+        echo "card $resume_card not found: $CARDS_DIR/$resume_card.md" >&2
+        exit 1
+      fi
+    fi
+    if command -v _vi_next_card_enabled >/dev/null 2>&1 && _vi_next_card_enabled; then
+      _emit_vi_next_card "resume" "$resume_card"
+      return $?
     fi
   fi
 
@@ -7743,9 +7778,10 @@ flow.sh - buildflow gate runner (mechanical layer)
 
 usage: bash flow.sh <command> [args]
 
-  status [--json]   Where am I? What's blocking? (also: no command). --json prints
+  status [--json|--vi]  Where am I? What's blocking? (also: no command). --json prints
                      one flow_context/v1 object (display-only; do not auto-exec next_verb).
-  resume [--json|--budget]  Session-story brief for a fresh agent entering mid-cycle: last session
+                     --vi (or --next-card): read-only Vietnamese summary + 1 Next-Step Card.
+  resume [--json|--budget|--vi]  Session-story brief for a fresh agent entering mid-cycle: last session
                      (command names only, never raw args), in-flight card + dwell, gate state,
                      one NEXT-> line. Read-only, no lock. Run this FIRST when resuming a project.
                      --json: same closed object as status --json.

@@ -9,7 +9,7 @@
 
 ## The work-mode shape (interview once -> draft -> one pause -> summary)
 
-1. **Interview once.** One tight batch — numbered questions, not a drip across stages:
+1. **Interview once.** (On the Vietnamese `status --vi` / `resume --vi` fast-start slice, if the user already pitched a small web idea or existing web repo, summarize in Vietnamese, ask at most **one** critical missing scope/product decision, and present the single **Việc tiếp theo / Vì sao / Bằng chứng còn thiếu** card first.) Otherwise, one tight batch — numbered questions, not a drip across stages:
    1. Idea in one line?
    2. Who has the pain (a real named person/group)?
    3. Rough budget/time?

@@ -1,0 +1,301 @@
+#!/usr/bin/env bash
+# Regression suite for opt-in Vietnamese cold-start & session-switch Next-Card slice
+# (`flow.sh status --vi|--next-card` and `flow.sh resume [--card C-NNN] --vi|--next-card`).
+# Verifies:
+#   A) Baseline default `status`, `resume`, `resume --card`, and `--json` outputs stay unchanged
+#   B) Greenfield cold-start (`status --vi`) summarizes in VI, asks <=1 decision, shows 3-field card
+#   C) Brownfield existing web repo (`status --vi`) detects existing code and points to `assess`
+#   D) Mid-planning `02-scope.md` surfaces first unresolved `## Open decisions` item
+#   E) Cold-session card takeover (`resume --vi` & `resume --card C-001 --vi`) with no transcript
+#   F) Green-tests-only trap on `web` card warns "test xanh không thay được bằng chứng chạy thật"
+#   G) Receipt v1: in-scope edit turns `semantic_gate` stale vs out-of-scope commit keeps `semantic_gate` current
+#   H) Read-only non-mutation, foreign lock STOP guidance, secret redaction, incompatible flags (exit 2),
+#      and clean disable/removal fallback (`FLOW_NEXT_CARD=0` / absent `next_card_vi.sh`).
+# Run: bash tests/test_flow_vi_next_card.sh
+set -u
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/.." && pwd)"
+RUN="$ROOT/skills/flow/runner/flow.sh"
+unset FLOW_HARNESS_DISABLE FLOW_NEXT_CARD FLOW_NEXT_CARD_DISABLE
+export FLOW_LOG_DISABLE=1
+
+pass=0; fail=0
+ck()  { if [ "$1" = "$2" ]; then echo "  ok   [$3]"; pass=$((pass+1)); else echo "  FAIL [$3] expected='$1' got='$2'"; fail=$((fail+1)); fi; }
+has() { if printf '%s' "$1" | grep -q -- "$2"; then echo "  ok   [$3]"; pass=$((pass+1)); else echo "  FAIL [$3] (missing: $2)"; fail=$((fail+1)); fi; }
+no()  { if printf '%s' "$1" | grep -q -- "$2"; then echo "  FAIL [$3] (unexpected: $2)"; fail=$((fail+1)); else echo "  ok   [$3]"; pass=$((pass+1)); fi; }
+count_lines() { printf '%s\n' "$1" | grep -c -- "$2" || true; }
+
+SB=""
+clean() { [ -n "$SB" ] && [ -d "$SB" ] && rm -rf "$SB"; unset FLOW_PROJECT_ROOT FLOW_SESSION_ID; }
+trap clean EXIT
+
+newsb() {
+  clean
+  SB="$(mktemp -d)"
+  export FLOW_PROJECT_ROOT="$SB"
+}
+
+clean_stage() {
+  mkdir -p "$SB/flow"
+  if [ "$1" = "01-research" ]; then
+    printf '# 01-research\n## Gate\n- [x] ok\n## What exists already\n1. A\n2. B\n3. C\n' > "$SB/flow/01-research.md"
+  else
+    printf '# %s\n## Gate\n- [x] ok\n\nreal content.\n' "$1" > "$SB/flow/$1.md"
+  fi
+}
+
+echo "A) Greenfield cold-start (status --vi and --next-card)"
+newsb
+out_vi="$(bash "$RUN" status --vi 2>&1)"; rc_vi=$?
+out_nc="$(bash "$RUN" status --next-card 2>&1)"; rc_nc=$?
+ck 0 "$rc_vi" "status --vi exits 0 on greenfield"
+ck 0 "$rc_nc" "status --next-card exits 0 on greenfield"
+ck "$out_vi" "$out_nc" "--vi and --next-card are identical aliases"
+has "$out_vi" "tóm tắt:" "emits Vietnamese summary line"
+has "$out_vi" "quyết định cần chốt (tối đa 1):" "emits single-decision line"
+ck 1 "$(count_lines "$out_vi" '^--- THẺ BƯỚC TIẾP THEO')" "renders exactly one Next-Step Card header"
+ck 1 "$(count_lines "$out_vi" '^Việc tiếp theo:')" "renders exactly one Việc tiếp theo field"
+ck 1 "$(count_lines "$out_vi" '^Vì sao:')" "renders exactly one Vì sao field"
+ck 1 "$(count_lines "$out_vi" '^Bằng chứng còn thiếu:')" "renders exactly one Bằng chứng còn thiếu field"
+has "$out_vi" "test xanh không thay được bằng chứng chạy thật" "reminds green tests do not replace real world-state proof"
+has "$out_vi" "PIN v1" "preserves PIN v1 safety footer"
+test ! -e "$SB/flow" && test ! -e "$SB/cards"
+ck 0 "$?" "status --vi on empty directory creates no flow/ or cards/ directory"
+
+echo "B) Brownfield existing web repo detection (OpenSpec delta entry)"
+newsb
+mkdir -p "$SB/src"
+printf '{"name":"tiem-banh-mi","version":"1.0.0"}\n' > "$SB/package.json"
+printf '<!doctype html><html><head><title>Tiệm Bánh Mì Sài Gòn</title></head><body></body></html>\n' > "$SB/index.html"
+printf 'console.log("menu");\n' > "$SB/src/menu.js"
+out_bf="$(bash "$RUN" status --vi 2>&1)"; rc_bf=$?
+ck 0 "$rc_bf" "status --vi on existing web repo exits 0"
+has "$out_bf" "ĐÃ CÓ SẴN MÃ NGUỒN" "detects existing brownfield codebase"
+has "$out_bf" "package.json" "lists package.json marker"
+has "$out_bf" "tiem-banh-mi" "surfaces package name context"
+has "$out_bf" "flow.sh assess" "recommends brownfield assess first instead of blind stage-00"
+
+echo "C) Mid-planning blocked stage with ## Open decisions surfaces at most 1 decision"
+newsb
+clean_stage 00-idea
+clean_stage 01-research
+cat > "$SB/flow/02-scope.md" <<'EOF'
+# 02-scope
+## Gate
+- [x] scope table honest
+## Features in v1
+- Đặt lịch cắt tóc | Impact: H | Grade: A
+## Open decisions
+- [ ] Khách đặt lịch cần đặt cọc qua VietQR hay chỉ xác nhận số điện thoại?
+- [ ] Có gửi SMS nhắc lịch ở bản v1 không?
+EOF
+out_od="$(bash "$RUN" resume --vi 2>&1)"; rc_od=$?
+ck 0 "$rc_od" "resume --vi on blocked 02-scope exits 0"
+has "$out_od" "quyết định cần chốt (tối đa 1): 02-scope.md: Khách đặt lịch cần đặt cọc qua VietQR" "surfaces the top unresolved open decision"
+no "$out_od" "quyết định cần chốt.*gửi SMS nhắc lịch" "does not dump the second open decision into the single-question slot"
+has "$out_od" "flow/02-scope.md" "points to flow/02-scope.md in card"
+
+echo "D) Cold-session card takeover + green-tests-only false-done trap on web project"
+newsb
+for s in 00-idea 01-research 02-scope 03-prd 04-adr 05-contract; do clean_stage "$s"; done
+mkdir -p "$SB/cards"
+printf 'web\n' > "$SB/PROJECT_TYPE"
+printf 'work\n' > "$SB/MODE"
+cat > "$SB/cards/C-001.md" <<'EOF'
+# C-001 — Form đặt bàn quán phở
+status: todo
+deps: none
+## Scope
+ Hiển thị form đặt bàn với API_KEY=super_secret_token_123456.
+## Allowed files
+src/booking.js, index.html
+## Verify
+- [x] npm test
+## Done-evidence
+Live deployed URL + curl 200
+## Evidence
+$ npm test
+PASS 6/6 unit tests green (exit 0)
+EOF
+out_trap="$(bash "$RUN" resume --vi 2>&1)"; rc_trap=$?
+ck 0 "$rc_trap" "resume --vi on green-tests-only web card exits 0"
+has "$out_trap" "CHƯA ĐƯỢC chốt 'done' cho C-001" "explicitly warns against marking C-001 done on green tests alone"
+has "$out_trap" "test xanh không thay được bằng chứng chạy thật" "states green tests cannot replace real execution evidence"
+has "$out_trap" "false-done" "warns about false-done"
+no "$out_trap" "super_secret_token_123456" "redacts secret in scope"
+has "$out_trap" '\[REDACTED:credential\]' "places redaction marker"
+
+out_card_vi="$(bash "$RUN" resume --card C-001 --vi 2>&1)"; rc_cvi=$?
+out_vi_card="$(bash "$RUN" resume --vi --card=C-001 2>&1)"; rc_vic=$?
+ck 0 "$rc_cvi" "resume --card C-001 --vi exits 0"
+ck 0 "$rc_vic" "resume --vi --card=C-001 exits 0"
+ck "$out_card_vi" "$out_vi_card" "--card and --vi flag order independent"
+
+echo "E) Receipt v1: out-of-scope commit preserves current semantic_gate vs in-scope commit marks stale"
+clean
+SB="$(mktemp -d)"
+export FLOW_PROJECT_ROOT="$SB"
+ORIG_HOME="${HOME:-}"
+export HOME="$SB/home"
+mkdir -p "$SB/home" "$SB/flow" "$SB/cards" "$SB/bin" "$SB/src" "$SB/docs"
+test_cfg="$SB/home/test.gitconfig"
+if command -v cygpath >/dev/null 2>&1; then test_cfg="$(cygpath -m "$test_cfg")"; fi
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$test_cfg"
+for s in 00-idea 01-research 02-scope 03-prd 04-adr 05-contract; do clean_stage "$s"; done
+printf 'web\n' > "$SB/PROJECT_TYPE"
+cat > "$SB/bin/semantic_owner.sh" <<'EOS'
+#!/usr/bin/env bash
+set -u
+fp=""
+while [ $# -gt 0 ]; do case "$1" in --subject-fingerprint) shift; fp="${1:-}";; esac; shift 2>/dev/null || true; done
+printf 'schema: flow-semantic-result/v1\nsubject_fingerprint: %s\nverdict: pass\ncritical_count: 0\nhigh_count: 0\nevidence_ref: none\n' "$fp"
+EOS
+cat > "$SB/bin/live_probe.sh" <<'EOS'
+#!/usr/bin/env bash
+exit 0
+EOS
+cat > "$SB/bin/live_oracle.sh" <<'EOS'
+#!/usr/bin/env bash
+set -u
+rev=""
+while [ $# -gt 0 ]; do case "$1" in --subject-revision) shift; rev="${1:-}";; esac; shift 2>/dev/null || true; done
+printf '%s\n' "$rev"
+EOS
+chmod +x "$SB/bin/semantic_owner.sh" "$SB/bin/live_probe.sh" "$SB/bin/live_oracle.sh"
+cat > "$SB/bin/owner_stage_05.txt" <<'EOF'
+schema: flow-attestation-owner/v1
+kind: semantic_gate
+subject_id: 05-contract
+target_id: none
+command: repo:bin/semantic_owner.sh
+revision_oracle: none
+EOF
+cat > "$SB/bin/owner_card_sem.txt" <<'EOF'
+schema: flow-attestation-owner/v1
+kind: semantic_gate
+subject_id: C-001
+target_id: none
+command: repo:bin/semantic_owner.sh
+revision_oracle: none
+EOF
+cat > "$SB/bin/owner_card_live.txt" <<'EOF'
+schema: flow-attestation-owner/v1
+kind: live_verify
+subject_id: C-001
+target_id: prod-web
+command: repo:bin/live_probe.sh
+revision_oracle: repo:bin/live_oracle.sh
+EOF
+printf 'v0\n' > "$SB/src/app.js"
+printf 'notes v0\n' > "$SB/docs/notes.md"
+cat > "$SB/cards/C-001.md" <<'EOF'
+# C-001 — Trang đặt món
+status: done
+deps: none
+implements: none
+risk: standard
+risk-reason: web feature
+risk-ack: none
+## Scope
+Trang đặt món online.
+## Allowed files
+src/app.js
+## Verify
+- [x] curl -fsS https://pho-ngon.vn/healthz
+## Done-evidence
+Live URL + curl 200
+## Evidence
+Live URL: https://pho-ngon.vn/healthz
+$ curl -fsS https://pho-ngon.vn/healthz -> 200 OK (exit 0)
+EOF
+git -C "$SB" init -q
+git -C "$SB" config user.email "test@example.com"
+git -C "$SB" config user.name "Tester"
+printf '/.flow/\n/PROJECT_TYPE\n' > "$SB/.gitignore"
+git -C "$SB" add .
+git -C "$SB" commit -q -m "base R0"
+R0="$(git -C "$SB" rev-parse HEAD)"
+
+printf 'v1 feature\n' > "$SB/src/app.js"
+git -C "$SB" add src/app.js
+git -C "$SB" commit -q -m "card C-001 impl R1"
+R1="$(git -C "$SB" rev-parse HEAD)"
+
+bash "$RUN" attest semantic --stage 05-contract --revision "$R1" --owner bin/owner_stage_05.txt >/dev/null 2>&1
+ck 0 "$?" "mint stage 05 semantic receipt at R1"
+bash "$RUN" attest semantic --card C-001 --base "$R0" --revision "$R1" --owner bin/owner_card_sem.txt >/dev/null 2>&1
+ck 0 "$?" "mint card C-001 semantic receipt at R1"
+bash "$RUN" attest live-verify C-001 --revision "$R1" --owner bin/owner_card_live.txt >/dev/null 2>&1
+ck 0 "$?" "mint card C-001 live-verify receipt at R1"
+
+# Out-of-scope commit R2 (touches ONLY docs/notes.md, outside C-001 diff)
+printf 'notes v2 out of scope\n' > "$SB/docs/notes.md"
+git -C "$SB" add docs/notes.md
+git -C "$SB" commit -q -m "docs: unrelated note R2"
+
+out_oos="$(bash "$RUN" resume --vi 2>&1)"; rc_oos=$?
+ck 0 "$rc_oos" "resume --vi after out-of-scope commit exits 0"
+has "$out_oos" "card_semantic=current (HỢP LỆ — giữ nguyên hiệu lực qua commit mới ngoài phạm vi card, KHÔNG bị stale)" "confirms semantic receipt survived out-of-scope commit"
+has "$out_oos" "KHÔNG cần ký lại semantic_gate cho C-001" "advises not re-minting surviving semantic receipt"
+
+# Now make an IN-SCOPE commit R3 (modifies src/app.js which C-001 touched in R0..R1)
+printf 'v2 in-scope modification\n' > "$SB/src/app.js"
+git -C "$SB" add src/app.js
+git -C "$SB" commit -q -m "feat: modify in-scope src/app.js R3"
+
+out_stale="$(bash "$RUN" resume --vi 2>&1)"; rc_stale=$?
+ck 0 "$rc_stale" "resume --vi after in-scope commit exits 0"
+has "$out_stale" "card_semantic=stale" "detects semantic receipt became stale after in-scope edit"
+has "$out_stale" "KHÔNG coi C-001 đã đạt bàn giao tự động" "blocks auto-handover approval when receipt is stale"
+unset GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL
+[ -n "$ORIG_HOME" ] && export HOME="$ORIG_HOME"
+
+echo "F) Read-only idempotence, foreign lock safety, incompatible flags, and kill-switch FLOW_NEXT_CARD=0"
+newsb
+clean_stage 00-idea
+before_bytes="$(find "$SB" -type f ! -path '*/.flow/*' -exec cat {} + 2>/dev/null | wc -c)"
+bash "$RUN" status --vi >/dev/null 2>&1
+bash "$RUN" resume --vi >/dev/null 2>&1
+after_bytes="$(find "$SB" -type f ! -path '*/.flow/*' -exec cat {} + 2>/dev/null | wc -c)"
+ck "$before_bytes" "$after_bytes" "status --vi and resume --vi never mutate plan state"
+
+# Foreign lock held -> still exits 0 (read-only) and instructs STOP without FLOW_FORCE
+printf '%s|sid:other-live-session|99999|otherhost|next\n' "$(date +%s)" > "$SB/flow/.lock"
+out_lock="$(FLOW_SESSION_ID=MY_CLEAN_SESSION bash "$RUN" resume --vi 2>&1)"; rc_lock=$?
+ck 0 "$rc_lock" "resume --vi succeeds read-only while foreign lock is held"
+has "$out_lock" "DỪNG (STOP)" "card instructs STOP when foreign session holds lock"
+has "$out_lock" "tuyệt đối không dùng FLOW_FORCE" "forbids FLOW_FORCE on live session"
+rm -f "$SB/flow/.lock"
+
+# Incompatible flag combinations fail closed with exit 2
+bash "$RUN" status --json --vi >/dev/null 2>&1; ck 2 "$?" "status --json --vi exits 2"
+bash "$RUN" status --vi --json >/dev/null 2>&1; ck 2 "$?" "status --vi --json exits 2"
+bash "$RUN" resume --json --vi >/dev/null 2>&1; ck 2 "$?" "resume --json --vi exits 2"
+bash "$RUN" resume --budget --vi >/dev/null 2>&1; ck 2 "$?" "resume --budget --vi exits 2"
+bash "$RUN" resume --card not-valid --vi >/dev/null 2>&1; ck 2 "$?" "resume --card bad --vi exits 2"
+bash "$RUN" resume --card C-999 --vi >/dev/null 2>&1; ck 1 "$?" "resume --card missing --vi exits 1"
+
+# Kill-switch FLOW_NEXT_CARD=0 cleanly falls back to standard baseline output
+base_st="$(bash "$RUN" status 2>&1)"
+off_st="$(FLOW_NEXT_CARD=0 bash "$RUN" status --vi 2>&1)"; rc_off_st=$?
+ck 0 "$rc_off_st" "FLOW_NEXT_CARD=0 status --vi exits 0"
+ck "$base_st" "$off_st" "FLOW_NEXT_CARD=0 status --vi falls back byte-identically to baseline status"
+
+base_rs="$(bash "$RUN" resume 2>&1)"
+off_rs="$(FLOW_NEXT_CARD=0 bash "$RUN" resume --vi 2>&1)"; rc_off_rs=$?
+ck 0 "$rc_off_rs" "FLOW_NEXT_CARD=0 resume --vi exits 0"
+ck "$base_rs" "$off_rs" "FLOW_NEXT_CARD=0 resume --vi falls back byte-identically to baseline resume"
+
+# Deleting skills/flow/runner/next_card_vi.sh in a copy also degrades cleanly without error
+copy_skill="$(mktemp -d)"
+cp -R "$ROOT/skills/flow" "$copy_skill/flow"
+rm -f "$copy_skill/flow/runner/next_card_vi.sh"
+del_st="$(bash "$copy_skill/flow/runner/flow.sh" status --vi 2>&1)"; rc_del_st=$?
+rm -rf "$copy_skill"
+ck 0 "$rc_del_st" "deleting next_card_vi.sh still exits 0 on status --vi"
+ck "$base_st" "$del_st" "deleting next_card_vi.sh falls back cleanly to baseline status"
+
+echo
+echo "RESULT: $pass passed, $fail failed"
+[ "$fail" -eq 0 ]
