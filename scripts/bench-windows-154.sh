@@ -202,11 +202,17 @@ if [ "$AFTER_UNC_PROBES" -ne 0 ]; then
   exit 1
 fi
 
-# Convert runner/HOME/CWD/out paths for native Win32 Python subprocess.run on Windows
-EXP_OUTSIDE_ROOT="$(cd "$BENCH_SB/outside/plain" && pwd -P)"
-EXP_NESTED_ROOT="$(cd "$BENCH_SB/nested_proj" && pwd -P)"
-EXP_VALID_ROOT="$(cd "$BENCH_SB/root_proj" && pwd -P)"
-EXP_DRV_ROOT="$DRV_ROOT_DIR"
+# Convert runner/HOME/CWD/out paths for native Win32 Python subprocess.run on Windows.
+# Write verbatim POSIX/MSYS paths to a file so MSYS2 env-var conversion never rewrites
+# leading-/ paths (e.g. /tmp/... -> C:/Users/... or /z -> Z:/) when spawning Win32 Python.
+POSIX_OUTSIDE_ROOT="$BENCH_SB/outside/plain"
+POSIX_NESTED_ROOT="$BENCH_SB/nested_proj"
+POSIX_VALID_ROOT="$BENCH_SB/root_proj"
+POSIX_DRV_ROOT="$DRV_ROOT_DIR"
+
+EXP_OUTSIDE_PWD="$(cd "$BENCH_SB/outside/plain" && pwd -P)"
+EXP_NESTED_PWD="$(cd "$BENCH_SB/nested_proj" && pwd -P)"
+EXP_VALID_PWD="$(cd "$BENCH_SB/root_proj" && pwd -P)"
 
 if [ "$IS_WINDOWS" -eq 1 ]; then
   BEFORE_RUN_ARG="$(cygpath -m "$BEFORE_RUN")"
@@ -216,13 +222,24 @@ if [ "$IS_WINDOWS" -eq 1 ]; then
   WIN_CWD_OUTSIDE="$(cygpath -w "$BENCH_SB/outside/plain")"
   WIN_CWD_NESTED="$(cygpath -w "$BENCH_SB/nested_proj/apps/web/src/components")"
   WIN_CWD_ROOT="$(cygpath -w "$BENCH_SB/root_proj")"
+  CYG_U_OUTSIDE="$(cygpath -u "$WIN_CWD_OUTSIDE")"
+  CYG_M_OUTSIDE="$(cygpath -m "$BENCH_SB/outside/plain")"
+  CYG_U_NESTED="$(cygpath -u "$(cygpath -w "$BENCH_SB/nested_proj")")"
+  CYG_M_NESTED="$(cygpath -m "$BENCH_SB/nested_proj")"
+  CYG_U_VALID="$(cygpath -u "$WIN_CWD_ROOT")"
+  CYG_M_VALID="$(cygpath -m "$BENCH_SB/root_proj")"
   if [ -n "$SUBST_DRV" ]; then
     WIN_CWD_DRV_ROOT="${SUBST_DRV}:\\"
     WIN_CWD_DRV_NESTED="${SUBST_DRV}:\\sub\\leaf"
+    CYG_U_DRV="$(cygpath -u "$WIN_CWD_DRV_ROOT" | sed 's:/*$::')"
+    CYG_M_DRV="$(cygpath -m "$WIN_CWD_DRV_ROOT" | sed 's:/*$::')"
   else
     WIN_CWD_DRV_ROOT=""
     WIN_CWD_DRV_NESTED=""
+    CYG_U_DRV=""
+    CYG_M_DRV=""
   fi
+  POSIX_CFG_ARG="$(cygpath -m "$BENCH_SB/posix_paths.txt")"
 else
   BEFORE_RUN_ARG="$BEFORE_RUN"
   AFTER_RUN_ARG="$AFTER_RUN"
@@ -233,13 +250,39 @@ else
   WIN_CWD_ROOT="$BENCH_SB/root_proj"
   WIN_CWD_DRV_ROOT=""
   WIN_CWD_DRV_NESTED=""
+  CYG_U_OUTSIDE="$EXP_OUTSIDE_PWD"
+  CYG_M_OUTSIDE="$POSIX_OUTSIDE_ROOT"
+  CYG_U_NESTED="$EXP_NESTED_PWD"
+  CYG_M_NESTED="$POSIX_NESTED_ROOT"
+  CYG_U_VALID="$EXP_VALID_PWD"
+  CYG_M_VALID="$POSIX_VALID_ROOT"
+  CYG_U_DRV=""
+  CYG_M_DRV=""
+  POSIX_CFG_ARG="$BENCH_SB/posix_paths.txt"
 fi
 
+cat > "$BENCH_SB/posix_paths.txt" <<CFGEOF
+POSIX_OUTSIDE_ROOT=$POSIX_OUTSIDE_ROOT
+EXP_OUTSIDE_PWD=$EXP_OUTSIDE_PWD
+CYG_U_OUTSIDE=$CYG_U_OUTSIDE
+CYG_M_OUTSIDE=$CYG_M_OUTSIDE
+POSIX_NESTED_ROOT=$POSIX_NESTED_ROOT
+EXP_NESTED_PWD=$EXP_NESTED_PWD
+CYG_U_NESTED=$CYG_U_NESTED
+CYG_M_NESTED=$CYG_M_NESTED
+POSIX_VALID_ROOT=$POSIX_VALID_ROOT
+EXP_VALID_PWD=$EXP_VALID_PWD
+CYG_U_VALID=$CYG_U_VALID
+CYG_M_VALID=$CYG_M_VALID
+POSIX_DRV_ROOT=$POSIX_DRV_ROOT
+CYG_U_DRV=$CYG_U_DRV
+CYG_M_DRV=$CYG_M_DRV
+CFGEOF
+
 export CANDIDATE_COMMIT BASELINE_COMMIT BEFORE_FLOW_SH_SHA256 AFTER_FLOW_SH_SHA256
-export ENV_UNAME BASH_VERSION GIT_BASH_EXE DRV_ROOT_DIR TRIALS AFTER_UNC_PROBES
-export BEFORE_RUN_ARG AFTER_RUN_ARG HOME_ARG OUT_ARG
+export ENV_UNAME BASH_VERSION GIT_BASH_EXE TRIALS AFTER_UNC_PROBES
+export BEFORE_RUN_ARG AFTER_RUN_ARG HOME_ARG OUT_ARG POSIX_CFG_ARG
 export WIN_CWD_OUTSIDE WIN_CWD_NESTED WIN_CWD_ROOT WIN_CWD_DRV_ROOT WIN_CWD_DRV_NESTED
-export EXP_OUTSIDE_ROOT EXP_NESTED_ROOT EXP_VALID_ROOT EXP_DRV_ROOT
 
 "$PY" - <<'PYEOF'
 import json
@@ -255,8 +298,15 @@ before_run = os.environ["BEFORE_RUN_ARG"]
 after_run = os.environ["AFTER_RUN_ARG"]
 home_arg = os.environ["HOME_ARG"]
 out_arg = os.environ["OUT_ARG"]
-drv_root = os.environ.get("DRV_ROOT_DIR", "")
 trials = int(os.environ["TRIALS"])
+
+cfg = {}
+for line in pathlib.Path(os.environ["POSIX_CFG_ARG"]).read_text(encoding="utf-8").splitlines():
+    if "=" in line:
+        k, v = line.split("=", 1)
+        cfg[k] = v
+
+drv_root = cfg.get("POSIX_DRV_ROOT", "")
 
 if not os.path.isfile(git_bash_exe):
     raise RuntimeError(f"GIT_BASH_EXE does not exist: {git_bash_exe}")
@@ -304,9 +354,9 @@ def run_once(runner, cwd, args):
         )
     return dt_ms, p.stdout
 
-def accept_roots(exp_posix, observed_posix):
+def accept_roots(*candidates):
     vals = []
-    for v in (observed_posix, exp_posix):
+    for v in candidates:
         if v and v not in vals:
             vals.append(v)
     return vals
@@ -319,19 +369,38 @@ obs_nested_root = obs_nested_cwd
 for _ in range(4):
     obs_nested_root = obs_nested_root.rsplit("/", 1)[0]
 
-outside_roots = accept_roots(os.environ["EXP_OUTSIDE_ROOT"], obs_outside)
-nested_roots = accept_roots(os.environ["EXP_NESTED_ROOT"], obs_nested_root)
-valid_roots = accept_roots(os.environ["EXP_VALID_ROOT"], obs_root)
+outside_roots = accept_roots(
+    cfg.get("POSIX_OUTSIDE_ROOT"),
+    cfg.get("EXP_OUTSIDE_PWD"),
+    cfg.get("CYG_U_OUTSIDE"),
+    cfg.get("CYG_M_OUTSIDE"),
+    obs_outside,
+)
+nested_roots = accept_roots(
+    cfg.get("POSIX_NESTED_ROOT"),
+    cfg.get("EXP_NESTED_PWD"),
+    cfg.get("CYG_U_NESTED"),
+    cfg.get("CYG_M_NESTED"),
+    obs_nested_root,
+)
+valid_roots = accept_roots(
+    cfg.get("POSIX_VALID_ROOT"),
+    cfg.get("EXP_VALID_PWD"),
+    cfg.get("CYG_U_VALID"),
+    cfg.get("CYG_M_VALID"),
+    obs_root,
+)
 
 def check_outside_status(out):
     if "starting a new Flow project at" not in out:
         return False, "missing 'starting a new Flow project at'"
     if "outside/plain" not in out:
         return False, "missing 'outside/plain'"
-    matched = [r for r in outside_roots if f"starting a new Flow project at {r}" in out and f"project: {r}" in out]
-    if not matched:
+    matched_new = [r for r in outside_roots if f"starting a new Flow project at {r}" in out]
+    matched_proj = [r for r in outside_roots if f"project: {r}" in out]
+    if not matched_new or not matched_proj:
         return False, f"expected exact new root in {outside_roots}"
-    return True, f"new root matched {matched[0]}"
+    return True, f"new root matched {matched_proj[0]}"
 
 def check_outside_doctor_list(out):
     if "install_homes" not in out:
@@ -343,10 +412,11 @@ def check_nested_status(out):
         return False, "missing 'using flow root'"
     if "00-idea" not in out:
         return False, "missing '00-idea'"
-    matched = [r for r in nested_roots if f"using flow root {r}" in out and f"project: {r}" in out]
-    if not matched:
+    matched_use = [r for r in nested_roots if f"using flow root {r}" in out]
+    matched_proj = [r for r in nested_roots if f"project: {r}" in out]
+    if not matched_use or not matched_proj:
         return False, f"expected adopted root in {nested_roots}"
-    return True, f"adopted ancestor root {matched[0]} at stage 00-idea"
+    return True, f"adopted ancestor root {matched_proj[0]} at stage 00-idea"
 
 def check_valid_root_status(out):
     if "00-idea" not in out:
@@ -368,25 +438,32 @@ scenarios = [
 ]
 
 if drv_root:
-    exp_drv = os.environ["EXP_DRV_ROOT"]
+    obs_drv = bash_pwd(os.environ["WIN_CWD_DRV_ROOT"])
+    drv_roots = accept_roots(
+        drv_root,
+        cfg.get("CYG_U_DRV"),
+        cfg.get("CYG_M_DRV"),
+        obs_drv,
+    )
 
     def check_drv_direct_status(out):
         if "00-idea" not in out:
             return False, "missing '00-idea'"
-        if f"project: {exp_drv}" not in out:
-            return False, f"missing 'project: {exp_drv}'"
+        matched_proj = [r for r in drv_roots if f"project: {r}" in out]
+        if not matched_proj:
+            return False, f"missing 'project: <drv>' in {drv_roots}"
         if "using flow root" in out or "starting a new Flow project" in out:
             return False, "unexpected walk/new-project note on direct drive root"
-        return True, f"direct drive root matched project: {exp_drv} at stage 00-idea"
+        return True, f"direct drive root matched project: {matched_proj[0]} at stage 00-idea"
 
     def check_drv_nested_status(out):
         if "00-idea" not in out:
             return False, "missing '00-idea'"
-        if f"using flow root {exp_drv}" not in out:
-            return False, f"missing 'using flow root {exp_drv}'"
-        if f"project: {exp_drv}" not in out:
-            return False, f"missing 'project: {exp_drv}'"
-        return True, f"nested drive root adopted {exp_drv} at stage 00-idea"
+        matched_use = [r for r in drv_roots if f"using flow root {r}" in out]
+        matched_proj = [r for r in drv_roots if f"project: {r}" in out]
+        if not matched_use or not matched_proj:
+            return False, f"missing adopted drive root in {drv_roots}"
+        return True, f"nested drive root adopted {matched_proj[0]} at stage 00-idea"
 
     scenarios.append((
         "windows_drive_root_direct_status",
