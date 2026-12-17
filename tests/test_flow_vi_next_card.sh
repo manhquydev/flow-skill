@@ -45,6 +45,44 @@ clean_stage() {
   fi
 }
 
+create_real_file_symlink() {
+  local target="$1" link="$2" py="" wt="" wl=""
+  rm -f "$link"
+  MSYS=winsymlinks:nativestrict ln -s "$target" "$link" 2>/dev/null || ln -s "$target" "$link" 2>/dev/null || true
+  if [ ! -L "$link" ] && command -v cygpath >/dev/null 2>&1; then
+    rm -f "$link"
+    wt="$(cygpath -w "$target")"
+    wl="$(cygpath -w "$link")"
+    cmd //c "mklink \"$wl\" \"$wt\"" >/dev/null 2>&1 || true
+  fi
+  if [ ! -L "$link" ] && command -v cygpath >/dev/null 2>&1; then
+    rm -f "$link"
+    wt="$(cygpath -w "$target")"
+    wl="$(cygpath -w "$link")"
+    if command -v python3 >/dev/null 2>&1; then py="python3"
+    elif command -v python >/dev/null 2>&1; then py="python"; fi
+    if [ -n "$py" ]; then
+      "$py" -c 'import os, sys; os.symlink(sys.argv[1], sys.argv[2])' "$wt" "$wl" >/dev/null 2>&1 || true
+    fi
+  fi
+}
+
+create_real_dir_symlink_or_junction() {
+  local target="$1" link="$2" wt="" wl=""
+  rm -rf "$link"
+  if command -v cygpath >/dev/null 2>&1; then
+    wt="$(cygpath -w "$target")"
+    wl="$(cygpath -w "$link")"
+    cmd //c "mklink /J \"$wl\" \"$wt\"" >/dev/null 2>&1 || true
+    if [ ! -L "$link" ]; then
+      rm -rf "$link"
+      MSYS=winsymlinks:nativestrict ln -s "$target" "$link" 2>/dev/null || true
+    fi
+  else
+    ln -s "$target" "$link" 2>/dev/null || true
+  fi
+}
+
 echo "A) Greenfield cold-start (status --vi and --next-card)"
 newsb
 out_vi="$(bash "$RUN" status --vi 2>&1)"; rc_vi=$?
@@ -55,9 +93,13 @@ ck "$out_vi" "$out_nc" "--vi and --next-card are identical aliases"
 has "$out_vi" "tóm tắt:" "emits Vietnamese summary line"
 has "$out_vi" "quyết định cần chốt (tối đa 1):" "emits single-decision line"
 ck 1 "$(count_lines "$out_vi" '^--- THẺ BƯỚC TIẾP THEO')" "renders exactly one Next-Step Card header"
+ck 1 "$(count_lines "$out_vi" '^Web đã đổi:')" "renders exactly one Web đã đổi field"
 ck 1 "$(count_lines "$out_vi" '^Việc tiếp theo:')" "renders exactly one Việc tiếp theo field"
+ck 1 "$(count_lines "$out_vi" '^Ai làm:')" "renders exactly one Ai làm field"
 ck 1 "$(count_lines "$out_vi" '^Vì sao:')" "renders exactly one Vì sao field"
 ck 1 "$(count_lines "$out_vi" '^Bằng chứng còn thiếu:')" "renders exactly one Bằng chứng còn thiếu field"
+has "$out_vi" "Web đã đổi: Chưa có tệp web/mã nguồn nào thay đổi" "greenfield Web đã đổi reports clean new project dir"
+has "$out_vi" "Ai làm: Bạn chốt 1 quyết định mở" "greenfield Ai làm assigns open decision + handoff clearly"
 has "$out_vi" "test xanh không thay được bằng chứng chạy thật" "reminds green tests do not replace real world-state proof"
 has "$out_vi" "PIN v1" "preserves PIN v1 safety footer"
 test ! -e "$SB/flow" && test ! -e "$SB/cards"
@@ -120,6 +162,12 @@ PASS 6/6 unit tests green (exit 0)
 EOF
 out_trap="$(bash "$RUN" resume --vi 2>&1)"; rc_trap=$?
 ck 0 "$rc_trap" "resume --vi on green-tests-only web card exits 0"
+ck 1 "$(count_lines "$out_trap" '^Web đã đổi:')" "card takeover renders exactly one Web đã đổi field"
+ck 1 "$(count_lines "$out_trap" '^Ai làm:')" "card takeover renders exactly one Ai làm field"
+has "$out_trap" "Ai làm: Bạn xác nhận thực hiện; ngay sau đó AI làm đúng bước tiếp theo" "ready card with 0 open questions clarifies user-confirm -> AI-execute handoff"
+has "$out_trap" "CHƯA KIỂM" "green-tests-only card is explicitly classified as CHƯA KIỂM"
+no "$out_trap" "KIỂM TRA THẤT BẠI" "CHƯA KIỂM card is never conflated with KIỂM TRA THẤT BẠI"
+no "$out_trap" "BẰNG CHỨNG BẢN CŨ" "CHƯA KIỂM card is never conflated with BẰNG CHỨNG BẢN CŨ"
 has "$out_trap" "CHƯA ĐƯỢC chốt 'done' cho C-001" "explicitly warns against marking C-001 done on green tests alone"
 has "$out_trap" "test xanh không thay được bằng chứng chạy thật" "states green tests cannot replace real execution evidence"
 has "$out_trap" "false-done" "warns about false-done"
@@ -236,8 +284,20 @@ git -C "$SB" commit -q -m "docs: unrelated note R2"
 
 out_oos="$(bash "$RUN" resume --vi 2>&1)"; rc_oos=$?
 ck 0 "$rc_oos" "resume --vi after out-of-scope commit exits 0"
+ck 1 "$(count_lines "$out_oos" '^Web đã đổi:')" "git repo renders exactly one Web đã đổi field"
+ck 1 "$(count_lines "$out_oos" '^Ai làm:')" "git repo renders exactly one Ai làm field"
+has "$out_oos" "Web đã đổi: Commit gần nhất .*docs: unrelated note R2.*docs/notes.md" "Web đã đổi summarizes latest Git commit and changed path"
 has "$out_oos" "card_semantic=current (pass, HỢP LỆ — giữ nguyên hiệu lực qua commit mới ngoài phạm vi card, KHÔNG bị stale)" "confirms semantic receipt survived out-of-scope commit"
 has "$out_oos" "KHÔNG cần ký lại semantic_gate cho C-001" "advises not re-minting surviving semantic receipt"
+
+# Test Web đã đổi on dirty uncommitted web file (and verify no .git/index.lock left behind)
+printf '<html>dirty preview</html>\n' > "$SB/index.html"
+out_dirty_web="$(bash "$RUN" resume --vi 2>&1)"; rc_dirty_web=$?
+ck 0 "$rc_dirty_web" "resume --vi with dirty web file exits 0"
+has "$out_dirty_web" "Web đã đổi: Chưa commit (1 tệp): index.html" "Web đã đổi reflects uncommitted web file alongside latest commit"
+test ! -e "$SB/.git/index.lock"
+ck 0 "$?" "passive Web đã đổi leaves no .git/index.lock"
+rm -f "$SB/index.html"
 
 # Test verdict: override accuracy (reports override, never falsely claims pass/verified)
 sem_rcp="$SB/.flow/attestations/semantic_gate/card-C-001.receipt"
@@ -246,35 +306,69 @@ awk '{sub(/^verdict: pass$/, "verdict: override"); print}' "$sem_rcp" > "$sem_rc
 out_ovr="$(bash "$RUN" resume --vi 2>&1)"
 has "$out_ovr" "card_semantic=current (override, HỢP LỆ" "distinguishes override verdict on surviving semantic receipt"
 has "$out_ovr" "không phải 'verified'" "does not falsely promise handoff-evidence = verified when verdict is override"
-printf '%s
-' "$sem_bak" > "$sem_rcp"
+printf '%s\n' "$sem_bak" > "$sem_rcp"
 
-# Test live_verify=red under auto=INACTIVE (must warn, never report clean completion)
+# Test semantic_gate=red (MUST report KIỂM TRA THẤT BẠI, never conflated with stale/cũ)
+awk '{sub(/^verdict: pass$/, "verdict: fail"); print}' "$sem_rcp" > "$sem_rcp.tmp" && mv "$sem_rcp.tmp" "$sem_rcp"
+out_semred="$(bash "$RUN" resume --vi 2>&1)"
+has "$out_semred" "KIỂM TRA THẤT BẠI" "flags semantic_gate=red as KIỂM TRA THẤT BẠI"
+has "$out_semred" "card_semantic=red" "surfaces card_semantic=red explicitly"
+no "$out_semred" "cũ/không còn khớp code mới" "semantic_gate=red never calls failed check stale/cũ"
+no "$out_semred" "BẰNG CHỨNG BẢN CŨ" "semantic_gate=red is never conflated with BẰNG CHỨNG BẢN CŨ"
+printf '%s\n' "$sem_bak" > "$sem_rcp"
+
+# Test live_verify=stale under auto=INACTIVE with semantic_gate=missing (MUST flag BẰNG CHỨNG BẢN CŨ, never claim clean completion)
+rm -f "$sem_rcp"
+out_livestale="$(bash "$RUN" resume --vi 2>&1)"
+has "$out_livestale" "BẰNG CHỨNG BẢN CŨ" "flags live_verify=stale under auto=INACTIVE + sem=missing as BẰNG CHỨNG BẢN CŨ"
+has "$out_livestale" "live_verify=stale" "explicitly reports live_verify=stale"
+no "$out_livestale" "đã hoàn tất (" "never claims clean completion when live_verify=stale under auto=INACTIVE"
+no "$out_livestale" "KIỂM TRA THẤT BẠI" "live_verify=stale is never conflated with KIỂM TRA THẤT BẠI"
+printf '%s\n' "$sem_bak" > "$sem_rcp"
+
+# Test live_verify=red under auto=INACTIVE (must warn KIỂM TRA THẤT BẠI, never report clean completion)
 live_rcp="$SB/.flow/attestations/live_verify/card-C-001.receipt"
 live_bak="$(cat "$live_rcp")"
 awk '{sub(/^verdict: pass$/, "verdict: fail"); print}' "$live_rcp" > "$live_rcp.tmp" && mv "$live_rcp.tmp" "$live_rcp"
 out_red="$(bash "$RUN" resume --vi 2>&1)"
+has "$out_red" "KIỂM TRA THẤT BẠI" "flags live_verify=red as KIỂM TRA THẤT BẠI"
 has "$out_red" "live_verify='red'" "flags live_verify=red even when auto is INACTIVE"
 no "$out_red" "đã hoàn tất (" "never claims card completed cleanly when live_verify is red"
-printf '%s
-' "$live_bak" > "$live_rcp"
+no "$out_red" "BẰNG CHỨNG BẢN CŨ" "live_verify=red is never conflated with BẰNG CHỨNG BẢN CŨ"
+printf '%s\n' "$live_bak" > "$live_rcp"
 
 # Test STALE/INVALID .flow/auto-state still treated as enforcing
-printf 'corrupted_auto_state
-' > "$SB/.flow/auto-state"
+printf 'corrupted_auto_state\n' > "$SB/.flow/auto-state"
 out_autoinv="$(bash "$RUN" resume --vi 2>&1)"
 has "$out_autoinv" "auto: INVALID" "reports INVALID auto-state"
 rm -f "$SB/.flow/auto-state"
 
-# Now make an IN-SCOPE commit R3 (modifies src/app.js which C-001 touched in R0..R1)
+# Now make an IN-SCOPE commit R3 with a secret-like token in commit message (tests stale + Web đã đổi redaction)
 printf 'v2 in-scope modification\n' > "$SB/src/app.js"
 git -C "$SB" add src/app.js
-git -C "$SB" commit -q -m "feat: modify in-scope src/app.js R3"
+git -C "$SB" commit -q -m "feat: modify src/app.js ghp_SECRET999988887777666655554444333322221111 R3"
 
 out_stale="$(bash "$RUN" resume --vi 2>&1)"; rc_stale=$?
 ck 0 "$rc_stale" "resume --vi after in-scope commit exits 0"
 has "$out_stale" "card_semantic=stale" "detects semantic receipt became stale after in-scope edit"
+has "$out_stale" "BẰNG CHỨNG BẢN CŨ" "classifies semantic_gate=stale as BẰNG CHỨNG BẢN CŨ"
+no "$out_stale" "KIỂM TRA THẤT BẠI" "semantic_gate=stale is never conflated with KIỂM TRA THẤT BẠI"
 has "$out_stale" "KHÔNG coi C-001 đã đạt bàn giao tự động" "blocks auto-handover approval when receipt is stale"
+no "$out_stale" "ghp_SECRET99998888" "Web đã đổi redacts secrets in latest Git commit message"
+has "$out_stale" "Web đã đổi: .*src/app.js" "Web đã đổi surfaces modified in-scope web file from R3"
+
+# Also verify 3-way separation when cst != done (todo card with stale or red receipt)
+card_bak="$(cat "$SB/cards/C-001.md")"
+awk '{sub(/^status: done$/, "status: todo"); print}' "$SB/cards/C-001.md" > "$SB/cards/C-001.md.tmp" && mv "$SB/cards/C-001.md.tmp" "$SB/cards/C-001.md"
+out_todo_stale="$(bash "$RUN" resume --vi 2>&1)"
+has "$out_todo_stale" "BẰNG CHỨNG BẢN CŨ" "todo card with stale receipt still reports BẰNG CHỨNG BẢN CŨ"
+no "$out_todo_stale" "KIỂM TRA THẤT BẠI" "todo card with stale receipt is not conflated with KIỂM TRA THẤT BẠI"
+awk '{sub(/^verdict: pass$/, "verdict: fail"); print}' "$sem_rcp" > "$sem_rcp.tmp" && mv "$sem_rcp.tmp" "$sem_rcp"
+out_todo_red="$(bash "$RUN" resume --vi 2>&1)"
+has "$out_todo_red" "KIỂM TRA THẤT BẠI" "todo card with red semantic receipt reports KIỂM TRA THẤT BẠI"
+no "$out_todo_red" "BẰNG CHỨNG BẢN CŨ" "todo card with red semantic receipt is not conflated with BẰNG CHỨNG BẢN CŨ"
+printf '%s\n' "$card_bak" > "$SB/cards/C-001.md"
+printf '%s\n' "$sem_bak" > "$sem_rcp"
 unset GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL
 [ -n "$ORIG_HOME" ] && export HOME="$ORIG_HOME"
 
@@ -292,6 +386,7 @@ printf '%s|sid:other-live-session|99999|otherhost|next\n' "$(date +%s)" > "$SB/f
 out_lock="$(FLOW_SESSION_ID=MY_CLEAN_SESSION bash "$RUN" resume --vi 2>&1)"; rc_lock=$?
 ck 0 "$rc_lock" "resume --vi succeeds read-only while foreign lock is held"
 has "$out_lock" "DỪNG (STOP)" "card instructs STOP when foreign session holds lock"
+has "$out_lock" "Ai làm: Bạn kiểm tra/đóng phiên đang giữ khóa flow/.lock; AI dừng mọi thao tác ghi" "foreign lock Ai làm assigns user check and AI stop"
 has "$out_lock" "tuyệt đối không dùng FLOW_FORCE" "forbids FLOW_FORCE on live session"
 rm -f "$SB/flow/.lock"
 
@@ -364,15 +459,57 @@ ck 0 "$rc_cp1252" "PYTHONIOENCODING=cp1252:strict exits 0 without crash"
 no "$out_cp1252" "UnicodeDecodeError" "no Python UnicodeDecodeError under cp1252 stdio"
 has "$out_cp1252" "Đặt món phở bò" "preserves Vietnamese Đ/ọ/ỏ/ờ title under cp1252 stdio"
 
-# 2. Path traversal & symlink rejection on --card ... --vi, plus incomplete-planning warning
+# 2. Path traversal & real symlink rejection on --card ... --vi, plus incomplete-planning warning
 printf 'TOP_SECRET_OUTSIDE\n' > "$SB/secret.md"
 bash "$RUN" resume --card "C-0/../../secret" --vi >/dev/null 2>&1; ck 2 "$?" "path traversal --card C-0/../../secret --vi rejected with exit 2"
-ln -s "$SB/secret.md" "$SB/cards/C-009.md"
-bash "$RUN" resume --card C-009 --vi >/dev/null 2>&1; ck 1 "$?" "symlinked card C-009.md rejected with exit 1"
+create_real_file_symlink "$SB/secret.md" "$SB/cards/C-009.md"
+if [ ! -L "$SB/cards/C-009.md" ]; then
+  echo "  BLOCKED [runner cannot create real file symlink recognized by Git Bash (-L false); refusing to turn skip into PASS]"
+  fail=$((fail+1))
+else
+  ck 0 0 "fixture created real symlink cards/C-009.md recognized by Git Bash"
+  out_sym="$(bash "$RUN" resume --card C-009 --vi 2>&1)"; rc_sym=$?
+  ck 1 "$rc_sym" "symlinked card C-009.md rejected with exit 1"
+  no "$out_sym" "TOP_SECRET_OUTSIDE" "symlinked card never leaks target content"
+fi
 rm -f "$SB/cards/C-009.md" "$SB/flow/05-contract.md"
 out_unplanned="$(bash "$RUN" resume --card C-001 --vi 2>&1)"; rc_unp=$?
 ck 0 "$rc_unp" "resume --card C-001 --vi when 05-contract missing exits 0"
 has "$out_unplanned" "CHƯA hoàn tất sạch" "does not falsely claim planning 00..05 passed when a stage is missing"
+
+# 2b. Symlinked / Windows-junctioned cards/ directory rejected on both --card and auto-pick resume --vi
+newsb
+for s in 00-idea 01-research 02-scope 03-prd 04-adr 05-contract; do clean_stage "$s"; done
+mkdir -p "$SB/outside_cards"
+cat > "$SB/outside_cards/C-009.md" <<'EOF'
+# C-009 — TOP_SECRET_OUTSIDE
+status: todo
+deps: none
+## Scope
+TOP_SECRET_OUTSIDE payload
+## Allowed files
+src/secret.js
+## Verify
+- [ ] echo ok
+## Done-evidence
+live url
+## Evidence
+(empty until done)
+EOF
+create_real_dir_symlink_or_junction "$SB/outside_cards" "$SB/cards"
+if [ ! -L "$SB/cards" ]; then
+  echo "  BLOCKED [runner cannot create real dir symlink/junction recognized by Git Bash (-L false); refusing to turn skip into PASS]"
+  fail=$((fail+1))
+else
+  ck 0 0 "fixture created real dir symlink/junction cards/ recognized by Git Bash"
+  out_dsym_card="$(bash "$RUN" resume --card C-009 --vi 2>&1)"; rc_dsym_card=$?
+  ck 1 "$rc_dsym_card" "symlinked cards/ dir rejected on resume --card C-009 --vi with exit 1"
+  no "$out_dsym_card" "TOP_SECRET_OUTSIDE" "symlinked cards/ dir --card never leaks target content"
+  out_dsym_auto="$(bash "$RUN" resume --vi 2>&1)"; rc_dsym_auto=$?
+  ck 0 "$rc_dsym_auto" "resume --vi with symlinked cards/ dir exits 0 safely"
+  no "$out_dsym_auto" "C-009" "resume --vi does not pick C-009 from symlinked cards/ dir"
+  no "$out_dsym_auto" "TOP_SECRET_OUTSIDE" "resume --vi does not leak content from symlinked cards/ dir"
+fi
 
 # 3. Clean flow/00-inspect.md at idx=-1 advances to flow.sh next (no assess loop) & empty <title></title> safety
 newsb

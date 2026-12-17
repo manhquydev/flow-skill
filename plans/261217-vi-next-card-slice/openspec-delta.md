@@ -19,10 +19,12 @@ Vietnamese solo web builders using AI coding sessions hit two recurring friction
   - Synthesizes directly from repository state on disk (no session transcript, no lock acquisition, no plan/tracked file writes, `_ATT_GIT_READ_ONLY=1` for passive Git inspection, `_redact_secrets` on all rendered text):
     1. Concise Vietnamese state summary (mode, project type, auto state, brownfield code markers when `flow/` is absent, stage/gate state or focus card scope/allowed-files/verify progress, and `flow-attestation/v1` receipt states).
     2. At most **one** blocking decision (`quyết định cần chốt (tối đa 1)`), prioritizing unresolved `- [ ]` bullets under `## Open decisions` or initial greenfield/brownfield scope confirmation, and emitting `Không` when decisions/contracts are already locked on disk.
-    3. Exactly **one** advisory guidance card (`THẺ BƯỚC TIẾP THEO`) with three fields:
+    3. Exactly **one** advisory guidance card (`THẺ BƯỚC TIẾP THEO`) with five single-line fields in deterministic order:
+       - `Web đã đổi` (passive read-only Git working-tree/latest-commit summary or non-Git web/project file summary; zero index locks, secret-redacted)
        - `Việc tiếp theo` (advisory action/command; never auto-executed)
+       - `Ai làm` (explicit operator vs AI turn handoff boundary — foreign lock STOP, open-decision handoff, or ready-to-execute handoff without re-asking or exceeding scope)
        - `Vì sao` (grounded in exact gate line numbers, brownfield markers, card evidence, or v1 receipt status)
-       - `Bằng chứng còn thiếu` (explicitly enforcing type-aware world-state done-evidence and warning whenever a `web` card only has green test logs or `localhost` output without a live URL + real HTTP/curl check: *"test xanh không thay được bằng chứng chạy thật"*).
+       - `Bằng chứng còn thiếu` (explicitly enforcing type-aware world-state done-evidence, strictly separating **CHƯA KIỂM** vs **BẰNG CHỨNG BẢN CŨ** vs **KIỂM TRA THẤT BẠI**, and warning whenever a `web` card only has green test logs or `localhost` output without a live URL + real HTTP/curl check: *"test xanh không thay được bằng chứng chạy thật"*).
   - Preserves `flow-attestation/v1` ancestry path-survival rules by delegating receipt checks to `_att_receipt_status`: out-of-scope commits leave surviving `semantic_gate` receipts `current` (never falsely flagged stale), while distinguishing `HEAD`-bound `live_verify` receipts under `/flow auto`.
 - `tests/test_flow_vi_next_card.sh` (+ entry in `tests/manifest.txt`): Deterministic regression suite covering greenfield, brownfield existing web repo, mid-planning open decisions, cold card takeover, green-tests-only false-done trap, in-scope stale receipt vs out-of-scope surviving semantic receipt, foreign lock `BLOCKED` safety, secret redaction, read-only idempotence, and disable/removal fallbacks.
 

@@ -1668,7 +1668,7 @@ cmd_resume() {
       case "$_vi_cnum" in
         *[!0-9]*) echo "invalid card id: $resume_card (expected C-NNN)" >&2; exit 2 ;;
       esac
-      if [ ! -f "$CARDS_DIR/$resume_card.md" ] || [ -L "$CARDS_DIR/$resume_card.md" ]; then
+      if [ -L "$CARDS_DIR" ] || [ ! -f "$CARDS_DIR/$resume_card.md" ] || [ -L "$CARDS_DIR/$resume_card.md" ]; then
         echo "card $resume_card not found: $CARDS_DIR/$resume_card.md" >&2
         exit 1
       fi
