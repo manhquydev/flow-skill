@@ -48,10 +48,10 @@ _flow_set_dir_prefix() {
   _FLOW_PFX="$1"
   case "$_FLOW_PFX" in
     /) _FLOW_PFX=""; return 0 ;;
-    //[^/]*)
+    //[!/]*)
       while [ "${_FLOW_PFX%/}" != "$_FLOW_PFX" ]; do
         case "${_FLOW_PFX%/}" in
-          //[^/]*/[^/]*) _FLOW_PFX="${_FLOW_PFX%/}" ;;
+          //[!/]*/[!/]*) _FLOW_PFX="${_FLOW_PFX%/}" ;;
           *) break ;;
         esac
       done
@@ -74,10 +74,10 @@ else
     while [ "$_rn" -lt 24 ]; do
       _rp="$(dirname "$_rd")"; [ "$_rp" = "$_rd" ] && break    # reached filesystem root
       case "$_rp" in
-        //|//[^/]*)
+        //|//[!/]*)
           # Stepping from //server/share to bare //server (or //) leaves the UNC
           # share root; probing //server/flow would query a nonexistent SMB share.
-          case "$_rp" in //[^/]*/[^/]*) : ;; *) break ;; esac
+          case "$_rp" in //[!/]*/[!/]*) : ;; *) break ;; esac
           ;;
       esac
       _rd="$_rp"; _rn=$((_rn + 1))
@@ -539,8 +539,8 @@ _harness_run() {
   [ -f "$HARNESS_PY" ] || return 0
   local py; py="$(_python)"; [ -n "$py" ] || return 0
   local errf out rc=0
-  errf="$(mktemp 2>/dev/null || echo "$ROOT/.flow/.harness-err.$$")"
-  mkdir -p "$ROOT/.flow" 2>/dev/null || true
+  errf="$(mktemp 2>/dev/null || echo "$LOG_DIR/.harness-err.$$")"
+  mkdir -p "$LOG_DIR" 2>/dev/null || true
   # capture rc without flipping the caller's set -e state
   out="$(FLOW_PROJECT_ROOT="$ROOT" "$py" "$(_harness_native)" "$@" 2>"$errf")" || rc=$?
   _HARNESS_LAST_RC=$rc
@@ -653,7 +653,7 @@ harness_capture_checked() {
   [ -f "$HARNESS_PY" ] || return 4
   local py; py="$(_python)"; [ -n "$py" ] || return 4
   local errf out rc=0
-  errf="$(mktemp 2>/dev/null || echo "$ROOT/.flow/.harness-cap-err.$$")"
+  errf="$(mktemp 2>/dev/null || echo "$LOG_DIR/.harness-cap-err.$$")"
   out="$(_with_timeout "${FLOW_HARNESS_TIMEOUT:-20}" env FLOW_PROJECT_ROOT="$ROOT" \
     "$py" "$(_harness_native)" "$@" 2>"$errf")" || rc=$?
   if [ "$rc" = "124" ]; then
@@ -1494,7 +1494,7 @@ END {
   local decisions=""
   if harness_available; then
     local py; py="$(_python)"
-    local d_err; d_err="$(mktemp 2>/dev/null || echo "$ROOT/.flow/.dec-err.$$")"
+    local d_err; d_err="$(mktemp 2>/dev/null || echo "$LOG_DIR/.dec-err.$$")"
     if ! decisions="$(FLOW_PROJECT_ROOT="$ROOT" "$py" "$(_harness_native)" query decisions --story "$resume_card" 2>"$d_err")"; then
       local err_msg; err_msg="$(cat "$d_err" 2>/dev/null | _redact_secrets)"
       rm -f "$d_err"
@@ -1768,7 +1768,7 @@ cmd_resume() {
       local decisions=""
       if harness_available; then
         local py; py="$(_python)"
-        local d_err; d_err="$(mktemp 2>/dev/null || echo "$ROOT/.flow/.dec-err.$$")"
+        local d_err; d_err="$(mktemp 2>/dev/null || echo "$LOG_DIR/.dec-err.$$")"
         if ! decisions="$(FLOW_PROJECT_ROOT="$ROOT" "$py" "$(_harness_native)" query decisions --story "$resume_card" 2>"$d_err")"; then
           local err_msg; err_msg="$(cat "$d_err" 2>/dev/null)"
           rm -f "$d_err"
@@ -2438,7 +2438,7 @@ with open(out,"wb") as f:
 _verify_command_gate() { # $1 card id, $2 card file -> 0 pass / 1 fail
   local vc; vc="$(_card_verify_command "$2")"
   [ -n "$vc" ] || return 0
-  local approval="$ROOT/.flow/verify-allowlist" tf rc sha timeout started
+  local approval="$LOG_DIR/verify-allowlist" tf rc sha timeout started
   local expected line approved=0
   expected="$1$(printf '\t')$vc"
   if [ -f "$approval" ]; then
@@ -3546,8 +3546,8 @@ cmd_recall() {
   # reaches the operator at stage/card start. Silent when there is no data / no python.
   out="$(harness_emit rollup >/dev/null 2>&1; harness_emit usage --summary)"
   if [ -n "$out" ]; then echo; printf '%s\n' "$out" | sed 's/^/  /'; proj_any=1; fi
-  if [ -f "$ROOT/flow/constitution.md" ]; then
-    out="$(awk '/^[[:space:]]*```/{f=!f;next} f{next} /^[[:space:]]*\|/ && !/\|[[:space:]]*[Ii][Dd][[:space:]]*\|/ && !/\|[[:space:]]*:?-{2,}/{print}' "$ROOT/flow/constitution.md")"
+  if [ -f "$FLOW_DIR/constitution.md" ]; then
+    out="$(awk '/^[[:space:]]*```/{f=!f;next} f{next} /^[[:space:]]*\|/ && !/\|[[:space:]]*[Ii][Dd][[:space:]]*\|/ && !/\|[[:space:]]*:?-{2,}/{print}' "$FLOW_DIR/constitution.md")"
     if [ -n "$out" ]; then echo; echo "PROJECT CONSTITUTION (operator invariants to honor):"; printf '%s\n' "$out" | sed 's/^/  /'; proj_any=1; fi
   fi
   echo
@@ -4367,7 +4367,7 @@ cmd_doctor() {
 
   local ok=1
   local doctor_os; doctor_os="$(uname -s 2>/dev/null || echo unknown)"
-  local rec_file; rec_file="$(mktemp 2>/dev/null || echo "$ROOT/.flow/.doc-rec.$$")"
+  local rec_file; rec_file="$(mktemp 2>/dev/null || echo "$LOG_DIR/.doc-rec.$$")"
   : > "$rec_file"
 
   _record() {
@@ -4724,7 +4724,7 @@ cmd_constitution() {
   # enforcing it at every gate would put an LLM token-tax on the hot path. The operator runs it
   # at the scope/PRD/contract seam. This is the mechanical half; the semantic challenge that
   # actually judges artifacts against the invariants lives in references/gate-rules.md.
-  local cf="$ROOT/flow/constitution.md"
+  local cf="$FLOW_DIR/constitution.md"
   if [ ! -f "$cf" ]; then
     echo "constitution: no flow/constitution.md - skipped (optional)."
     echo "  to enforce per-project invariants, copy the template and fill the invariant table:"
