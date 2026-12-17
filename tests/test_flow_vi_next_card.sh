@@ -3,7 +3,8 @@
 # (`flow.sh status --vi|--next-card` and `flow.sh resume [--card C-NNN] --vi|--next-card`).
 # Verifies:
 #   A) Baseline default `status`, `resume`, `resume --card`, and `--json` outputs stay unchanged
-#   B) Greenfield cold-start (`status --vi`) summarizes in VI, asks <=1 decision, shows 3-field card
+#   B) Greenfield cold-start (`status --vi`) summarizes in VI, asks <=1 decision, shows 5-field card
+#      (`Web đã đổi / Việc tiếp theo / Ai làm / Vì sao / Bằng chứng còn thiếu`)
 #   C) Brownfield existing web repo (`status --vi`) detects existing code and points to `assess`
 #   D) Mid-planning `02-scope.md` surfaces first unresolved `## Open decisions` item
 #   E) Cold-session card takeover (`resume --vi` & `resume --card C-001 --vi`) with no transcript
@@ -48,22 +49,26 @@ clean_stage() {
 create_real_file_symlink() {
   local target="$1" link="$2" py="" wt="" wl=""
   rm -f "$link"
-  MSYS=winsymlinks:nativestrict ln -s "$target" "$link" 2>/dev/null || ln -s "$target" "$link" 2>/dev/null || true
-  if [ ! -L "$link" ] && command -v cygpath >/dev/null 2>&1; then
-    rm -f "$link"
-    wt="$(cygpath -w "$target")"
-    wl="$(cygpath -w "$link")"
-    cmd //c "mklink \"$wl\" \"$wt\"" >/dev/null 2>&1 || true
-  fi
-  if [ ! -L "$link" ] && command -v cygpath >/dev/null 2>&1; then
-    rm -f "$link"
-    wt="$(cygpath -w "$target")"
-    wl="$(cygpath -w "$link")"
-    if command -v python3 >/dev/null 2>&1; then py="python3"
-    elif command -v python >/dev/null 2>&1; then py="python"; fi
-    if [ -n "$py" ]; then
-      "$py" -c 'import os, sys; os.symlink(sys.argv[1], sys.argv[2])' "$wt" "$wl" >/dev/null 2>&1 || true
+  if command -v cygpath >/dev/null 2>&1; then
+    MSYS=winsymlinks:nativestrict ln -s "$target" "$link" 2>/dev/null || true
+    if [ ! -L "$link" ]; then
+      rm -f "$link"
+      wt="$(cygpath -w "$target")"
+      wl="$(cygpath -w "$link")"
+      MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' cmd /c mklink "$wl" "$wt" >/dev/null 2>&1 || true
     fi
+    if [ ! -L "$link" ]; then
+      rm -f "$link"
+      wt="$(cygpath -w "$target")"
+      wl="$(cygpath -w "$link")"
+      if command -v python3 >/dev/null 2>&1; then py="python3"
+      elif command -v python >/dev/null 2>&1; then py="python"; fi
+      if [ -n "$py" ]; then
+        "$py" -c 'import os, sys; os.symlink(sys.argv[1], sys.argv[2])' "$wt" "$wl" >/dev/null 2>&1 || true
+      fi
+    fi
+  else
+    ln -s "$target" "$link" 2>/dev/null || true
   fi
 }
 
@@ -73,7 +78,7 @@ create_real_dir_symlink_or_junction() {
   if command -v cygpath >/dev/null 2>&1; then
     wt="$(cygpath -w "$target")"
     wl="$(cygpath -w "$link")"
-    cmd //c "mklink /J \"$wl\" \"$wt\"" >/dev/null 2>&1 || true
+    MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' cmd /c mklink /J "$wl" "$wt" >/dev/null 2>&1 || true
     if [ ! -L "$link" ]; then
       rm -rf "$link"
       MSYS=winsymlinks:nativestrict ln -s "$target" "$link" 2>/dev/null || true
@@ -281,6 +286,7 @@ ck 0 "$?" "mint card C-001 live-verify receipt at R1"
 printf 'notes v2 out of scope\n' > "$SB/docs/notes.md"
 git -C "$SB" add docs/notes.md
 git -C "$SB" commit -q -m "docs: unrelated note R2"
+R2="$(git -C "$SB" rev-parse HEAD)"
 
 out_oos="$(bash "$RUN" resume --vi 2>&1)"; rc_oos=$?
 ck 0 "$rc_oos" "resume --vi after out-of-scope commit exits 0"
@@ -329,6 +335,31 @@ printf '%s\n' "$sem_bak" > "$sem_rcp"
 # Test live_verify=red under auto=INACTIVE (must warn KIỂM TRA THẤT BẠI, never report clean completion)
 live_rcp="$SB/.flow/attestations/live_verify/card-C-001.receipt"
 live_bak="$(cat "$live_rcp")"
+
+# Test sem_oos=1 + auto=ACTIVE + live_verify=missing (MUST report CHƯA KIỂM, NEVER BẰNG CHỨNG BẢN CŨ)
+bash "$RUN" auto >/dev/null 2>&1
+ck 0 "$?" "enable auto=ACTIVE at R2 for sem_oos=1 live_verify regression checks"
+rm -f "$live_rcp"
+out_oos_miss="$(bash "$RUN" resume --vi 2>&1)"
+has "$out_oos_miss" "auto: ACTIVE" "reports auto: ACTIVE for sem_oos=1 + live_verify=missing"
+has "$out_oos_miss" "card_semantic=current (pass, HỢP LỆ" "keeps surviving semantic receipt current with auto=ACTIVE + live_verify=missing"
+has "$out_oos_miss" "CHƯA KIỂM" "classifies missing live_verify under sem_oos=1 + auto=ACTIVE as CHƯA KIỂM"
+has "$out_oos_miss" "attest live-verify C-001" "advises minting missing live-verify under auto=ACTIVE"
+no "$out_oos_miss" "BẰNG CHỨNG BẢN CŨ" "never conflates missing live_verify under sem_oos=1 + auto=ACTIVE with BẰNG CHỨNG BẢN CŨ"
+
+# Test sem_oos=1 + auto=ACTIVE + live_verify=current (both current -> NO BẰNG CHỨNG BẢN CŨ, NO re-mint live-verify)
+bash "$RUN" attest live-verify C-001 --revision "$R2" --owner bin/owner_card_live.txt >/dev/null 2>&1
+ck 0 "$?" "mint live-verify receipt at R2 for sem_oos=1 + live_verify=current check"
+out_oos_cur="$(bash "$RUN" resume --vi 2>&1)"
+has "$out_oos_cur" "auto: ACTIVE" "reports auto: ACTIVE for sem_oos=1 + live_verify=current"
+has "$out_oos_cur" "card_semantic=current (pass, HỢP LỆ" "keeps surviving semantic receipt current with live_verify=current"
+has "$out_oos_cur" "card_live_verify=current" "reports live_verify=current at R2"
+has "$out_oos_cur" "KHÔNG cần ký lại semantic_gate hay live_verify cho C-001" "confirms neither semantic_gate nor live_verify needs re-minting"
+no "$out_oos_cur" "BẰNG CHỨNG BẢN CŨ" "never prints BẰNG CHỨNG BẢN CŨ when both semantic_gate and live_verify are current"
+no "$out_oos_cur" "attest live-verify" "never instructs re-minting live-verify when live_verify is already current"
+rm -f "$SB/.flow/auto-state"
+printf '%s\n' "$live_bak" > "$live_rcp"
+
 awk '{sub(/^verdict: pass$/, "verdict: fail"); print}' "$live_rcp" > "$live_rcp.tmp" && mv "$live_rcp.tmp" "$live_rcp"
 out_red="$(bash "$RUN" resume --vi 2>&1)"
 has "$out_red" "KIỂM TRA THẤT BẠI" "flags live_verify=red as KIỂM TRA THẤT BẠI"

@@ -140,7 +140,7 @@ _vi_web_changes_summary() (
 
   if _att_git_ok 2>/dev/null; then
     if _att_git_passive_config 2>/dev/null; then
-      dirty_raw="$(_att_git status --porcelain=v1 --untracked-files=all 2>/dev/null | tr -d '\r' | awk '
+      dirty_raw="$(_att_git -c core.quotepath=false status --porcelain=v1 --untracked-files=all 2>/dev/null | tr -d '\r' | awk '
         length($0) >= 4 {
           xy = substr($0, 1, 2)
           p = substr($0, 4)
@@ -165,7 +165,7 @@ EOF
     if [ -n "$head_oid" ]; then
       commit_info="$(_att_git log -n 1 --format='%h (%s)' 2>/dev/null | tr -d '\r' | head -1 || true)"
       commit_info="$(_vi_one_line_clean "$commit_info" 85)"
-      cfiles_raw="$(_att_git diff-tree --no-commit-id --name-only -r --root HEAD 2>/dev/null | tr -d '\r' | awk '
+      cfiles_raw="$(_att_git -c core.quotepath=false diff-tree --no-commit-id --name-only -r --root HEAD 2>/dev/null | tr -d '\r' | awk '
         $0 != "" && $0 != ".flow" && $0 !~ /^\.flow\// { print }
       ' || true)"
       if [ -n "$cfiles_raw" ]; then
@@ -601,19 +601,35 @@ EOF
           why_vi="Trạng thái là BẰNG CHỨNG BẢN CŨ (card_semantic=stale): sau thời điểm ký receipt trước đó, file thuộc phạm vi/hợp đồng của $cid (hoặc trạng thái sạch của cây Git: $wt_state) đã đổi nên bằng chứng bản cũ không còn khớp HEAD hiện tại."
           missing_ev_vi="Biên nhận flow-attestation/v1 mới đạt 'current' (pass) cho semantic_gate và live_verify của $cid trên commit HEAD sạch hiện tại (bằng chứng bản cũ hoặc test xanh không thay được kiểm chứng trên commit mới)."
         elif [ "$sem_st" = "current" ] && [ "$sem_oos" = "1" ]; then
-          local live_stale_note=""
-          [ "$live_st" = "stale" ] && live_stale_note=" — riêng live_verify là BẰNG CHỨNG BẢN CŨ (live_verify=stale: biên nhận chạy thật thuộc commit bản cũ, chưa kiểm lại trên HEAD hiện tại)"
-          summary_vi="${done_plan_note}Thẻ $cid ($ctitle, status: done) giữ nguyên biên nhận ngữ nghĩa semantic_gate = current ($sem_verd, KHÔNG bị cũ/stale) sau commit mới ngoài phạm vi card (stage 05-contract semantic=$st05, live_verify=$live_st, auto=$auto_st)${live_stale_note}."
           local auto_repair_hint=""
           [ "$auto_enf" = "1" ] && [ "$auto_st" != "ACTIVE" ] && auto_repair_hint=" và làm mới 'flow.sh auto' (hoặc tắt bằng 'flow.sh auto stop' vì auto-state đang $auto_st)"
-          if [ "$auto_enf" = "1" ] || [ "$live_st" = "stale" ]; then
+          if [ "$live_st" = "stale" ]; then
+            summary_vi="${done_plan_note}Thẻ $cid ($ctitle, status: done) giữ nguyên biên nhận ngữ nghĩa semantic_gate = current ($sem_verd, KHÔNG bị cũ/stale) sau commit mới ngoài phạm vi card (stage 05-contract semantic=$st05, live_verify=$live_st, auto=$auto_st) — riêng live_verify là BẰNG CHỨNG BẢN CŨ (live_verify=stale: biên nhận chạy thật thuộc commit bản cũ, chưa kiểm lại trên HEAD hiện tại)."
             next_step_vi="KHÔNG cần ký lại semantic_gate cho $cid (vì commit ngoài phạm vi không làm cũ semantic receipt); riêng live_verify đang là BẰNG CHỨNG BẢN CŨ tại HEAD mới — nếu cần chốt bàn giao tự động '/flow auto' (handoff-evidence -> $handoff_target) tại HEAD mới thì chạy lại 'flow.sh attest live-verify $cid ...'${auto_repair_hint}, còn ở chế độ thủ công (auto: INACTIVE) có thể kiểm lại bản chạy thật hoặc sang thẻ kế / 'flow.sh retro' (khi người dùng xác nhận)."
-            why_vi="Cơ chế _att_card_paths_survive xác nhận mọi file và hợp đồng thuộc phạm vi $cid không bị đụng tới ở commit mới nên semantic_gate vẫn current ($sem_verd); riêng live_verify trong chuẩn receipt v1 luôn gắn cứng với đúng mã commit HEAD (hiện là '$live_st'${auto_repair_hint:+, auto=$auto_st})."
+            why_vi="Cơ chế _att_card_paths_survive xác nhận mọi file và hợp đồng thuộc phạm vi $cid không bị đụng tới ở commit mới nên semantic_gate vẫn current ($sem_verd); riêng live_verify trong chuẩn receipt v1 luôn gắn cứng với đúng mã commit HEAD (hiện là 'stale' — BẰNG CHỨNG BẢN CŨ${auto_repair_hint:+, auto=$auto_st})."
             missing_ev_vi="Biên nhận semantic_gate KHÔNG thiếu (đang current/$sem_verd); nếu cần thay BẰNG CHỨNG BẢN CŨ của live_verify bằng biên nhận khớp HEAD mới hoặc chạy '/flow auto' (auto=$auto_st) thì chạy thêm 1 lần kiểm chứng thật 'attest live-verify' tại HEAD${auto_repair_hint:+ kèm auto-state ACTIVE}."
+          elif [ "$live_st" = "missing" ] && [ "$auto_enf" = "1" ]; then
+            summary_vi="${done_plan_note}Thẻ $cid ($ctitle, status: done) giữ nguyên biên nhận ngữ nghĩa semantic_gate = current ($sem_verd, KHÔNG bị cũ/stale) sau commit mới ngoài phạm vi card, nhưng live_verify đang CHƯA KIỂM (live_verify=missing) trong khi chính sách auto đang cưỡng chế (auto=$auto_st)."
+            next_step_vi="KHÔNG cần ký lại semantic_gate cho $cid (vì commit ngoài phạm vi không làm cũ semantic receipt); live_verify hiện CHƯA KIỂM nên để chốt bàn giao tự động '/flow auto' (handoff-evidence -> $handoff_target) tại HEAD hiện tại hãy chạy 'flow.sh attest live-verify $cid ...'${auto_repair_hint} (khi người dùng xác nhận)."
+            why_vi="Cơ chế _att_card_paths_survive giữ semantic_gate ở trạng thái current ($sem_verd); còn live_verify hiện CHƯA KIỂM (missing) trong khi chính sách auto ($auto_st) bắt buộc có biên nhận chạy thật khớp HEAD hiện tại."
+            missing_ev_vi="Biên nhận semantic_gate KHÔNG thiếu (đang current/$sem_verd); phần còn thiếu là CHƯA KIỂM biên nhận chạy thật 'attest live-verify' tại HEAD hiện tại${auto_repair_hint:+ kèm auto-state ACTIVE}."
+          elif [ "$live_st" = "current" ]; then
+            if [ "$auto_enf" = "1" ] && [ "$auto_st" != "ACTIVE" ]; then
+              summary_vi="${done_plan_note}Thẻ $cid ($ctitle, status: done) giữ nguyên semantic_gate = current ($sem_verd, KHÔNG bị cũ/stale) qua commit ngoài phạm vi và live_verify = current tại HEAD hiện tại, nhưng .flow/auto-state đang ở mức '$auto_st'."
+              next_step_vi="KHÔNG cần ký lại semantic_gate hay live_verify cho $cid (cả hai biên nhận đều đang current); chạy 'flow.sh auto' để làm mới về ACTIVE (hoặc 'flow.sh auto stop' để về chế độ thủ công) khi người dùng xác nhận."
+              why_vi="Cả semantic_gate (kế thừa hợp lệ qua commit ngoài phạm vi) và live_verify đều đang current tại HEAD hiện tại, nhưng auto-state='$auto_st' vẫn giữ chốt chặn cưỡng chế của '/flow auto'."
+              missing_ev_vi="Không thiếu biên nhận của $cid (semantic_gate=current/$sem_verd, live_verify=current); chỉ cần làm mới .flow/auto-state về ACTIVE qua 'flow.sh auto' hoặc tắt tường minh qua 'flow.sh auto stop'."
+            else
+              summary_vi="${done_plan_note}Thẻ $cid ($ctitle, status: done) giữ nguyên semantic_gate = current ($sem_verd, KHÔNG bị cũ/stale) qua commit ngoài phạm vi và live_verify = current tại HEAD hiện tại (auto=$auto_st; handoff-evidence -> $handoff_target)."
+              next_step_vi="KHÔNG cần ký lại semantic_gate hay live_verify cho $cid (cả hai biên nhận đều đã current tại HEAD hiện tại); chuyển sang thẻ tiếp theo hoặc chạy 'flow.sh retro' để đúc kết bài học (khi người dùng xác nhận)."
+              why_vi="Cơ chế _att_card_paths_survive giữ semantic_gate ở trạng thái current ($sem_verd) và live_verify đã được kiểm chứng current tại chính commit HEAD hiện tại."
+              missing_ev_vi="Không thiếu biên nhận nào cho $cid (cả semantic_gate và live_verify đều đang current tại HEAD); nếu còn thẻ todo thì tiếp tục thẻ kế, nếu xong hết thì ghi đúc kết vào RETRO.md qua '/flow retro'."
+            fi
           else
-            next_step_vi="KHÔNG cần ký lại semantic_gate cho $cid (vẫn current/$sem_verd qua commit ngoài phạm vi); chuyển sang thẻ tiếp theo hoặc chạy 'flow.sh retro' để đúc kết bài học (khi người dùng xác nhận)."
-            why_vi="Commit mới nằm ngoài phạm vi file và hợp đồng của $cid nên biên nhận semantic_gate giữ nguyên hiệu lực current ($sem_verd) theo quy tắc kế thừa nhánh của receipt v1."
-            missing_ev_vi="Không thiếu biên nhận semantic_gate cho $cid; nếu muốn bật '/flow auto' thì cần thêm biên nhận live_verify chạy thật tại HEAD (hoặc hoàn tất RETRO.md khi đóng vòng)."
+            summary_vi="${done_plan_note}Thẻ $cid ($ctitle, status: done) giữ nguyên biên nhận ngữ nghĩa semantic_gate = current ($sem_verd, KHÔNG bị cũ/stale) sau commit mới ngoài phạm vi card (stage 05-contract semantic=$st05, live_verify=missing — CHƯA KIỂM, auto=$auto_st)."
+            next_step_vi="KHÔNG cần ký lại semantic_gate cho $cid (vẫn current/$sem_verd qua commit ngoài phạm vi); ở chế độ thủ công (auto: INACTIVE) có thể chuyển sang thẻ tiếp theo hoặc chạy 'flow.sh retro' để đúc kết bài học (khi người dùng xác nhận)."
+            why_vi="Commit mới nằm ngoài phạm vi file và hợp đồng của $cid nên biên nhận semantic_gate giữ nguyên hiệu lực current ($sem_verd) theo quy tắc kế thừa nhánh của receipt v1; riêng live_verify hiện CHƯA KIỂM (chỉ bắt buộc nếu bật '/flow auto')."
+            missing_ev_vi="Không thiếu biên nhận semantic_gate cho $cid; live_verify hiện CHƯA KIỂM và chỉ cần bổ sung nếu muốn bật '/flow auto' (hoặc hoàn tất RETRO.md khi đóng vòng)."
           fi
         elif [ "$live_st" = "stale" ]; then
           summary_vi="${done_plan_note}BẰNG CHỨNG BẢN CŨ: Thẻ $cid ($ctitle, status: done) có biên nhận live_verify=stale — biên nhận chạy thật thuộc commit bản cũ, chưa kiểm lại trên HEAD hiện tại (semantic=$sem_note, auto=$auto_st)."
