@@ -23,9 +23,21 @@ _vi_mode_value() {
   printf '%s' "${m:-teach}"
 }
 
-_vi_one_line_clean() { # $1 text, $2 max chars (default 200)
-  local max="${2:-200}"
-  printf '%s\n' "${1:-}" | tr '\r\n\t' '   ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//' | cut -c1-"$max"
+_vi_one_line_clean() { # $1 text, $2 max chars (default 200) — redacts BEFORE UTF-8 codepoint truncation
+  local max="${2:-200}" cleaned py
+  cleaned="$(printf '%s\n' "${1:-}" | _redact_secrets | tr '\r\n\t' '   ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//')"
+  [ -n "$cleaned" ] || return 0
+  py="$(_python 2>/dev/null || true)"
+  if [ -n "$py" ]; then
+    "$py" -c 'import sys
+s = sys.stdin.read().rstrip("\r\n")
+n = int(sys.argv[1])
+sys.stdout.write(s[:n])' "$max" <<EOF
+$cleaned
+EOF
+  else
+    printf '%s' "$cleaned" | awk -v m="$max" '{ print substr($0, 1, m) }'
+  fi
 }
 
 _vi_done_def_short() { # $1 project type
@@ -72,11 +84,12 @@ _vi_detect_brownfield_markers() {
 
   local detail="" pkg_name="" html_title="" src_files=""
   if [ -f "$ROOT/package.json" ]; then
-    pkg_name="$(grep -m1 -E '"name"[[:space:]]*:' "$ROOT/package.json" 2>/dev/null | sed -E 's/.*"name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' | tr -d '\r')"
+    pkg_name="$(tr -d '\r' < "$ROOT/package.json" 2>/dev/null | sed -nE 's/.*"name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -1)"
+    pkg_name="$(_vi_one_line_clean "$pkg_name" 60)"
     [ -n "$pkg_name" ] && detail="gói '$pkg_name'"
   fi
   if [ -f "$ROOT/index.html" ]; then
-    html_title="$(grep -m1 -i '<title>' "$ROOT/index.html" 2>/dev/null | sed -E 's/.*<[Tt][Ii][Tt][Ll][Ee]>([^<]+)<\/[Tt][Ii][Tt][Ll][Ee]>.*/\1/' | tr -d '\r')"
+    html_title="$(tr -d '\r' < "$ROOT/index.html" 2>/dev/null | sed -nE 's/.*<[Tt][Ii][Tt][Ll][Ee][^>]*>([^<]+)<\/[Tt][Ii][Tt][Ll][Ee]>.*/\1/p' | head -1)"
     html_title="$(_vi_one_line_clean "$html_title" 60)"
     if [ -n "$html_title" ]; then
       [ -n "$detail" ] && detail="$detail, "
@@ -85,6 +98,7 @@ _vi_detect_brownfield_markers() {
   fi
   if [ -d "$ROOT/src" ]; then
     src_files="$(ls "$ROOT/src" 2>/dev/null | head -4 | tr '\n' ',' | sed -E 's/,$//; s/,/, /g')"
+    src_files="$(_vi_one_line_clean "$src_files" 80)"
     if [ -n "$src_files" ]; then
       [ -n "$detail" ] && detail="$detail, "
       detail="${detail}src: $src_files"
@@ -98,16 +112,15 @@ _vi_detect_brownfield_markers() {
   return 0
 }
 
-_vi_first_open_decision() { # optional $1 specific stage file; else scan 02/03/05
-  local target="${1:-}" files="" f body line
-  if [ -n "$target" ] && [ -f "$target" ]; then
-    files="$target"
+_vi_first_open_decision() { # optional $1 specific stage file; else scan 02/03/05 (spaced-path safe)
+  local target="${1:-}" f body line
+  if [ -n "$target" ]; then
+    [ -f "$target" ] || return 1
+    set -- "$target"
   else
-    for s in 02-scope 03-prd 05-contract; do
-      [ -f "$FLOW_DIR/$s.md" ] && files="$files $FLOW_DIR/$s.md"
-    done
+    set -- "$FLOW_DIR/02-scope.md" "$FLOW_DIR/03-prd.md" "$FLOW_DIR/05-contract.md"
   fi
-  for f in $files; do
+  for f in "$@"; do
     [ -f "$f" ] || continue
     body="$(_heading_slice "$f" "Open decisions" 2>/dev/null || true)"
     [ -n "$body" ] || continue
@@ -119,6 +132,21 @@ _vi_first_open_decision() { # optional $1 specific stage file; else scan 02/03/0
   done
   return 1
 }
+
+_vi_auto_state_probe() (
+  # Subshell keeps _ATT_GIT_READ_ONLY and _ATT_A_* isolated from caller.
+  local st="INACTIVE" enf=0
+  local _ATT_GIT_READ_ONLY=1
+  _att_strip_git_env
+  export GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0
+  st="$(_att_auto_state_read 2>/dev/null || echo INACTIVE)"
+  st="$(printf '%s' "$st" | tr -d '\r\n')"
+  [ -n "$st" ] || st="INACTIVE"
+  if _att_auto_is_enforcing 2>/dev/null; then
+    enf=1
+  fi
+  printf '%s|%s\n' "$st" "$enf"
+)
 
 _vi_stage_receipt_probe() (
   # Subshell keeps _ATT_GIT_READ_ONLY and _ATT_R_* isolated from caller.
@@ -141,8 +169,8 @@ _vi_stage_receipt_probe() (
 )
 
 _vi_card_receipt_probe() (
-  # Prints: sem_status|sem_survived_oos|live_status|stage05_status|git_clean_state|head_short
-  local cid="$1" sp lp ap rp05 head="" sem_st="missing" sem_rev="" sem_oos=0 live_st="missing" st05="missing" wt="nongit"
+  # Prints: sem_status|sem_verdict|sem_survived_oos|live_status|stage05_status|git_clean_state|head_short
+  local cid="$1" sp lp ap rp05 head="" sem_st="missing" sem_verd="none" sem_rev="" sem_oos=0 live_st="missing" st05="missing" wt="nongit"
   local _ATT_GIT_READ_ONLY=1
   _att_strip_git_env
   export GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0
@@ -165,10 +193,11 @@ _vi_card_receipt_probe() (
     fi
     sp="$(_att_receipt_path semantic_gate card "$cid" 2>/dev/null || true)"
     if [ -n "$sp" ] && { [ -e "$sp" ] || [ -L "$sp" ]; }; then
-      # Call without command substitution first to read _ATT_R_subject_revision
       _ATT_R_subject_revision=""
+      _ATT_R_verdict=""
       if _att_receipt_status "$sp" semantic_gate card "$cid" >/dev/null 2>&1; then
         sem_st="current"
+        sem_verd="${_ATT_R_verdict:-pass}"
         sem_rev="${_ATT_R_subject_revision:-}"
         if [ -n "$sem_rev" ] && [ -n "$head" ] && [ "$sem_rev" != "$head" ]; then
           sem_oos=1
@@ -195,28 +224,34 @@ _vi_card_receipt_probe() (
   fi
   local hshort=""
   [ -n "$head" ] && hshort="$(printf '%s' "$head" | cut -c1-7)"
-  printf '%s|%s|%s|%s|%s|%s\n' "$sem_st" "$sem_oos" "$live_st" "$st05" "$wt" "$hshort"
+  printf '%s|%s|%s|%s|%s|%s|%s\n' "$sem_st" "$sem_verd" "$sem_oos" "$live_st" "$st05" "$wt" "$hshort"
 )
 
-_vi_pick_focus_card() { # echoes C-NNN or empty
-  local infl id ts f best_done="" anomaly_done="" ptype ev host probe sem_st live_st auto_st
+_vi_pick_focus_card() { # echoes canonical C-NNN or empty
+  local infl id ts f num best_done="" anomaly_done="" ptype ev host probe sem_st live_st auto_probe auto_st auto_enf
   ptype="$(get_project_type)"
-  auto_st="$(_att_auto_state_read 2>/dev/null || echo INACTIVE)"
+  auto_probe="$(_vi_auto_state_probe)"
+  IFS='|' read -r auto_st auto_enf <<EOF
+$auto_probe
+EOF
   infl="$(_inflight_file)"
   if [ -f "$infl" ]; then
     while read -r id ts; do
       [ -n "$id" ] || continue
       f="$(resolve_card_file "$id" 2>/dev/null || true)"
-      [ -n "$f" ] && [ -f "$f" ] || continue
+      [ -n "$f" ] && [ -f "$f" ] && [ ! -L "$f" ] || continue
       if [ "$(card_status "$f")" != "done" ]; then
-        printf '%s' "$id"
+        printf '%s' "$(basename "$f" .md)"
         return 0
       fi
     done < "$infl"
   fi
   for f in "$CARDS_DIR"/C-*.md; do
-    [ -e "$f" ] || continue
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
     id="$(basename "$f" .md)"
+    num="${id#C-}"
+    case "$num" in ""|*[!0-9]*) continue ;; esac
+    [ "${#num}" -ge 3 ] || continue
     if [ "$(card_status "$f")" != "done" ]; then
       printf '%s' "$id"
       return 0
@@ -234,18 +269,17 @@ _vi_pick_focus_card() { # echoes C-NNN or empty
       fi
       if [ -z "$anomaly_done" ]; then
         probe="$(_vi_card_receipt_probe "$id")"
-        IFS='|' read -r sem_st _ live_st _ _ _ <<EOF
+        IFS='|' read -r sem_st _ _ live_st _ _ _ <<EOF
 $probe
 EOF
         case "$sem_st" in
           stale|red|invalid) anomaly_done="$id" ;;
-          missing) [ "$auto_st" = "ACTIVE" ] && anomaly_done="$id" ;;
+          missing) [ "$auto_enf" = "1" ] && anomaly_done="$id" ;;
         esac
         if [ -z "$anomaly_done" ]; then
           case "$live_st" in
             interrupted|red|invalid) anomaly_done="$id" ;;
-            stale) [ "$auto_st" = "ACTIVE" ] && anomaly_done="$id" ;;
-            missing) [ "$auto_st" = "ACTIVE" ] && anomaly_done="$id" ;;
+            stale|missing) [ "$auto_enf" = "1" ] && anomaly_done="$id" ;;
           esac
         fi
       fi
@@ -261,14 +295,25 @@ EOF
 
 _emit_vi_next_card() { # $1 = status|resume, $2 = explicit C-NNN or ""
   local caller="${1:-status}" explicit_card="${2:-}"
-  local idx mode_val ptype auto_st done_short na nv
+  local idx mode_val ptype auto_probe auto_st auto_enf done_short na nv plan_ok=0 focus_cid=""
   idx="$(current_stage_idx)"
   mode_val="$(_vi_mode_value)"
   ptype="$(get_project_type)"
-  auto_st="$(_att_auto_state_read 2>/dev/null || echo INACTIVE)"
+  auto_probe="$(_vi_auto_state_probe)"
+  IFS='|' read -r auto_st auto_enf <<EOF
+$auto_probe
+EOF
   done_short="$(_vi_done_def_short "$ptype")"
   na="$(_next_action)"
   nv="$(_next_verb_from "$na")"
+  if [ "$idx" -ge "$LAST_STAGE_IDX" ] && planning_complete; then
+    plan_ok=1
+  fi
+  if [ -n "$explicit_card" ]; then
+    focus_cid="$explicit_card"
+  elif [ "$plan_ok" -eq 1 ] && [ "$(highest_card)" -gt 0 ]; then
+    focus_cid="$(_vi_pick_focus_card)"
+  fi
 
   {
     echo "flow ${caller} (tóm tắt tiếng Việt — chỉ đọc, không tự chạy lệnh ghi)"
@@ -295,19 +340,18 @@ _emit_vi_next_card() { # $1 = status|resume, $2 = explicit C-NNN or ""
       next_step_vi="DỪNG (STOP) lệnh ghi và chờ/đóng phiên đang giữ khóa (chỉ chạy 'flow.sh unlock' nếu chắc chắn phiên kia đã tắt hẳn; tuyệt đối không dùng FLOW_FORCE)."
       why_vi="Hai phiên cùng sửa thư mục flow/ sẽ làm hỏng trạng thái kế hoạch và cổng kiểm chứng."
       missing_ev_vi="Khóa flow/.lock được giải phóng an toàn trước khi chạy lệnh chuyển bước tiếp theo."
-    elif [ -n "$explicit_card" ] || { [ "$idx" -ge "$LAST_STAGE_IDX" ] && planning_complete && [ "$(highest_card)" -gt 0 ]; }; then
-      local cid="$explicit_card"
-      [ -n "$cid" ] || cid="$(_vi_pick_focus_card)"
+    elif [ -n "$focus_cid" ]; then
+      local cid="$focus_cid"
       local cfile="$CARDS_DIR/$cid.md"
-      local cst ctitle cscope callowed verify_raw v_total v_done v_first infl_file is_inflight=0
+      local cst ctitle cscope callowed verify_raw v_total v_done v_first infl_file is_inflight=0 plan_prefix
       cst="$(card_status "$cfile")"
       ctitle="$(grep -m1 -E '^#[[:space:]]' "$cfile" 2>/dev/null | tr -d '\r' | sed -E -e 's/^#[[:space:]]*[Cc]-[0-9]+//' -e 's/^[[:space:]]+//' -e 's/^(-|:|—)[[:space:]]*//' -e 's/[[:space:]]*$//')"
-      [ -n "$ctitle" ] || ctitle="$cid"
-      cscope="$(awk '/^## Scope/{f=1; next} f && /^## /{f=0} f && NF{print}' "$cfile" 2>/dev/null | head -2)"
+      ctitle="$(_vi_one_line_clean "${ctitle:-$cid}" 120)"
+      cscope="$(_heading_slice "$cfile" "Scope" 2>/dev/null | awk 'NF{print}' | head -2)"
       cscope="$(_vi_one_line_clean "$cscope" 180)"
-      callowed="$(awk '/^## Allowed files/{f=1; next} f && /^## /{f=0} f && NF{print}' "$cfile" 2>/dev/null | head -2)"
+      callowed="$(_heading_slice "$cfile" "Allowed files" 2>/dev/null | awk 'NF{print}' | head -2)"
       callowed="$(_vi_one_line_clean "$callowed" 140)"
-      verify_raw="$(awk '/^## Verify/{f=1; next} f && /^## /{f=0} f{print}' "$cfile" 2>/dev/null | tr -d '\r')"
+      verify_raw="$(_heading_slice "$cfile" "Verify" 2>/dev/null)"
       v_total="$(printf '%s\n' "$verify_raw" | grep -cE '^[[:space:]]*- \[[ xX]\]' || true)"
       v_done="$(printf '%s\n' "$verify_raw" | grep -cE '^[[:space:]]*- \[[xX]\]' || true)"
       v_first="$(printf '%s\n' "$verify_raw" | grep -m1 -E '^[[:space:]]*- \[ \]' | sed -E 's/^[[:space:]]*- \[ \][[:space:]]*//' || true)"
@@ -316,6 +360,11 @@ _emit_vi_next_card() { # $1 = status|resume, $2 = explicit C-NNN or ""
       infl_file="$(_inflight_file)"
       if [ -f "$infl_file" ] && grep -q "^$cid " "$infl_file" 2>/dev/null && [ "$cst" != "done" ]; then
         is_inflight=1
+      fi
+      if [ "$plan_ok" -eq 1 ]; then
+        plan_prefix="Kế hoạch 00..05 đã PASS"
+      else
+        plan_prefix="Kế hoạch 00..05 CHƯA hoàn tất sạch (đang xem riêng thẻ $cid)"
       fi
 
       local ev ev_empty=0 ev_score=0 ev_host="" has_live_url=0 green_test_only=0 card_fills=""
@@ -331,9 +380,9 @@ _emit_vi_next_card() { # $1 = status|resume, $2 = explicit C-NNN or ""
       fi
       card_fills="$(grep -n '\[FILL' "$cfile" 2>/dev/null | head -1 | cut -d: -f1 || true)"
 
-      local rprobe sem_st sem_oos live_st st05 wt_state head_short
+      local rprobe sem_st sem_verd sem_oos live_st st05 wt_state head_short
       rprobe="$(_vi_card_receipt_probe "$cid")"
-      IFS='|' read -r sem_st sem_oos live_st st05 wt_state head_short <<EOF
+      IFS='|' read -r sem_st sem_verd sem_oos live_st st05 wt_state head_short <<EOF
 $rprobe
 EOF
 
@@ -348,7 +397,13 @@ EOF
       local st_label="${cst:-unknown}"
       [ "$is_inflight" -eq 1 ] && st_label="${st_label} (đang làm dở / in-flight)"
       local sem_note="$sem_st"
-      [ "$sem_st" = "current" ] && [ "$sem_oos" = "1" ] && sem_note="current (HỢP LỆ — giữ nguyên hiệu lực qua commit mới ngoài phạm vi card, KHÔNG bị stale)"
+      if [ "$sem_st" = "current" ]; then
+        if [ "$sem_oos" = "1" ]; then
+          sem_note="current ($sem_verd, HỢP LỆ — giữ nguyên hiệu lực qua commit mới ngoài phạm vi card, KHÔNG bị stale)"
+        else
+          sem_note="current ($sem_verd)"
+        fi
+      fi
 
       echo "  card:    $cid — $ctitle [status: $st_label]"
       [ -n "$cscope" ] && echo "  scope:   $cscope"
@@ -358,17 +413,22 @@ EOF
 
       if [ "$cst" != "done" ]; then
         if [ "$green_test_only" -eq 1 ]; then
-          summary_vi="Thẻ $cid ($ctitle) vẫn ở trạng thái '$cst'; mục ## Evidence mới chỉ có log test xanh hoặc máy cục bộ, chưa có URL web triển khai thực tế."
+          summary_vi="$plan_prefix; thẻ $cid ($ctitle) vẫn ở trạng thái '$cst', mục ## Evidence mới chỉ có log test xanh hoặc máy cục bộ, chưa có URL web triển khai thực tế."
           next_step_vi="CHƯA ĐƯỢC chốt 'done' cho $cid; triển khai/mở bản web chạy thật, kiểm tra HTTP/curl thực tế lấy phản hồi + exit 0, cập nhật ## Evidence trong cards/$cid.md rồi mới chạy 'flow.sh card done $cid' (khi người dùng xác nhận)."
           why_vi="Dự án loại 'web' bắt buộc có bằng chứng trạng thái thực tế ngoài thế giới thực (URL chạy thật + phản hồi HTTP/curl); test xanh không thay được bằng chứng chạy thật và chốt xong lúc này là báo xong sai (false-done)."
           missing_ev_vi="Trong cards/$cid.md (mục ## Evidence): cần dán URL web triển khai thật (không dùng localhost/example.com) + lệnh & kết quả kiểm tra HTTP/curl thật kèm exit 0${card_fills:+, và xóa [FILL] tại L$card_fills}."
         elif [ -n "$card_fills" ]; then
-          summary_vi="Thẻ $cid ($ctitle) còn ô [FILL] chưa điền tại dòng L$card_fills (status: $st_label)."
+          summary_vi="$plan_prefix; thẻ $cid ($ctitle) còn ô [FILL] chưa điền tại dòng L$card_fills (status: $st_label)."
           next_step_vi="Điền thật các mục [FILL: ...] trong cards/$cid.md (bắt đầu từ L$card_fills, giới hạn trong Allowed files: ${callowed:-chưa khai báo}), sau đó làm và chạy Verify trước khi gọi 'flow.sh check $cid'."
           why_vi="Thẻ việc còn placeholder [FILL] nên cổng cơ học sẽ chặn để tránh làm khi phạm vi thẻ chưa rõ."
           missing_ev_vi="Xóa hết cụm [FILL: ...] trong cards/$cid.md, chạy tích đủ '- [x]' tại ## Verify và dán bằng chứng thực tế vào ## Evidence ($done_short)."
+        elif [ "$plan_ok" -ne 1 ]; then
+          summary_vi="$plan_prefix; thẻ $cid ($ctitle) đang ở trạng thái '$st_label' nhưng cần hoàn tất cổng kế hoạch đang chặn trước ($na)."
+          next_step_vi="Hoàn tất cổng kế hoạch đang chặn trước ('$na') rồi mới tiếp tục thẻ $cid (chờ người dùng xác nhận)."
+          why_vi="Các giai đoạn lập kế hoạch 00..05 phải sạch hoàn toàn trước khi thi công và chốt thẻ việc."
+          missing_ev_vi="Cổng kế hoạch 00..05 sạch hoàn toàn cùng bằng chứng thực tế cho $cid ($done_short)."
         else
-          summary_vi="Kế hoạch 00..05 đã PASS; thẻ hiện tại là $cid ($ctitle) ở trạng thái '$st_label' (Verify: ${v_done}/${v_total}, Allowed files: ${callowed:-xem thẻ})."
+          summary_vi="$plan_prefix; thẻ hiện tại là $cid ($ctitle) ở trạng thái '$st_label' (Verify: ${v_done}/${v_total}, Allowed files: ${callowed:-xem thẻ})."
           if [ "$is_inflight" -eq 1 ]; then
             next_step_vi="Tiếp tục hoàn thiện thẻ $cid trong phạm vi Allowed files (${callowed:-xem cards/$cid.md}), chạy thật các lệnh ở ## Verify${v_first:+ ($v_first)}, rồi dán bằng chứng chạy thật vào ## Evidence trước khi chạy 'flow.sh card done $cid' (chờ người dùng xác nhận)."
           else
@@ -379,6 +439,8 @@ EOF
         fi
       else
         # Card has status: done — audit mechanical/world-state integrity AND v1 receipts!
+        local handoff_target="verified"
+        [ "$sem_verd" = "override" ] && handoff_target="override (lưu ý verdict override không được tính là verified)"
         if [ "$ev_empty" -eq 1 ] || [ "$ev_score" -lt 2 ] || [ "$green_test_only" -eq 1 ] || [ "$v_done" -lt "$v_total" ] || [ -n "$card_fills" ]; then
           summary_vi="CẢNH BÁO: cards/$cid.md đang ghi 'status: done' nhưng bằng chứng chạy thật chưa đạt chuẩn loại '$ptype' (Verify ${v_done}/${v_total}, score ${ev_score}/2, live_url=$has_live_url)."
           next_step_vi="KHÔNG công nhận $cid đã hoàn tất; bổ sung kiểm chứng chạy thật ngoài thực tế vào ## Evidence (và tích đủ Verify) rồi chạy 'flow.sh check $cid' (chờ người dùng xác nhận)."
@@ -389,36 +451,41 @@ EOF
           next_step_vi="Kiểm tra tiến trình kiểm chứng dở rồi chạy 'flow.sh attest recover $cid' và ký lại 'flow.sh attest live-verify $cid ...' khi người dùng xác nhận."
           why_vi="Biên nhận live_verify đang ở trạng thái interrupted nên '/flow auto' và bàn giao tự động sẽ chặn để bảo toàn tính toàn vẹn."
           missing_ev_vi="Thu hồi attempt dở và có biên nhận live_verify trạng thái current (pass) tại HEAD hiện tại."
+        elif [ "$live_st" = "red" ] || [ "$live_st" = "invalid" ]; then
+          summary_vi="CẢNH BÁO: Thẻ $cid ($ctitle) có biên nhận live_verify='$live_st' (kiểm chứng chạy thật thất bại hoặc biên nhận hỏng; semantic=$sem_st, auto=$auto_st)."
+          next_step_vi="KHÔNG coi $cid đã kiểm chứng chạy thật thành công; khắc phục lỗi chạy thật rồi ký lại 'flow.sh attest live-verify $cid ...' trên HEAD sạch (chờ người dùng xác nhận)."
+          why_vi="Biên nhận live_verify đang ở trạng thái '$live_st' nên bằng chứng chạy thật trên commit hiện tại không đạt."
+          missing_ev_vi="Biên nhận live_verify mới đạt trạng thái current (pass) tại HEAD hiện tại (test xanh không thay được bằng chứng chạy thật)."
         elif [ "$sem_st" = "stale" ] || [ "$sem_st" = "red" ] || [ "$sem_st" = "invalid" ]; then
           summary_vi="Thẻ $cid ($ctitle) có status: done nhưng biên nhận semantic_gate đã bị '$sem_st' (live_verify='$live_st', auto='$auto_st') trên HEAD hiện tại."
           next_step_vi="KHÔNG coi $cid đã đạt bàn giao tự động (unverified); rà soát lại thay đổi trong phạm vi $cid trên HEAD hiện tại rồi chạy ký lại 'flow.sh attest semantic --card $cid ...' và 'flow.sh attest live-verify $cid ...' (chỉ chạy khi người dùng xác nhận)."
           why_vi="Sau thời điểm ký receipt trước đó, file thuộc phạm vi/hợp đồng của $cid (hoặc trạng thái sạch của cây Git: $wt_state) đã thay đổi khiến biên nhận semantic_gate chuyển sang '$sem_st' (cũ/không còn khớp code mới)."
           missing_ev_vi="Biên nhận flow-attestation/v1 mới đạt 'current' (pass) cho semantic_gate và live_verify của $cid trên commit HEAD sạch hiện tại (receipt cũ hoặc test xanh không thay được bằng chứng chạy thật ở commit mới)."
         elif [ "$sem_st" = "current" ] && [ "$sem_oos" = "1" ]; then
-          summary_vi="Thẻ $cid ($ctitle, status: done) giữ nguyên biên nhận ngữ nghĩa semantic_gate = current (pass, KHÔNG bị cũ/stale) sau commit mới ngoài phạm vi card (stage 05-contract semantic=$st05, live_verify=$live_st, auto=$auto_st)."
-          if [ "$auto_st" = "ACTIVE" ] || [ "$live_st" = "stale" ]; then
-            next_step_vi="KHÔNG cần ký lại semantic_gate cho $cid (vì commit ngoài phạm vi không làm cũ semantic receipt); nếu cần chốt bàn giao tự động '/flow auto' (handoff-evidence = verified) tại HEAD mới thì chỉ chạy lại 'flow.sh attest live-verify $cid ...', còn ở chế độ thủ công (auto: INACTIVE) có thể sang thẻ kế hoặc 'flow.sh retro' (khi người dùng xác nhận)."
-            why_vi="Cơ chế _att_card_paths_survive xác nhận mọi file và hợp đồng thuộc phạm vi $cid không bị đụng tới ở commit mới nên semantic_gate vẫn current; riêng live_verify trong chuẩn receipt v1 luôn gắn cứng với đúng mã commit HEAD (hiện là '$live_st')."
-            missing_ev_vi="Biên nhận semantic_gate KHÔNG thiếu (đang current/pass); chỉ khi bật '/flow auto' hoặc cần handoff-evidence đạt 'verified' ngay tại HEAD mới thì mới cần thêm 1 lần chạy thật 'attest live-verify' tại HEAD."
+          summary_vi="Thẻ $cid ($ctitle, status: done) giữ nguyên biên nhận ngữ nghĩa semantic_gate = current ($sem_verd, KHÔNG bị cũ/stale) sau commit mới ngoài phạm vi card (stage 05-contract semantic=$st05, live_verify=$live_st, auto=$auto_st)."
+          if [ "$auto_enf" = "1" ] || [ "$live_st" = "stale" ]; then
+            next_step_vi="KHÔNG cần ký lại semantic_gate cho $cid (vì commit ngoài phạm vi không làm cũ semantic receipt); nếu cần chốt bàn giao tự động '/flow auto' (handoff-evidence -> $handoff_target) tại HEAD mới thì chạy lại 'flow.sh attest live-verify $cid ...', còn ở chế độ thủ công (auto: INACTIVE) có thể sang thẻ kế hoặc 'flow.sh retro' (khi người dùng xác nhận)."
+            why_vi="Cơ chế _att_card_paths_survive xác nhận mọi file và hợp đồng thuộc phạm vi $cid không bị đụng tới ở commit mới nên semantic_gate vẫn current ($sem_verd); riêng live_verify trong chuẩn receipt v1 luôn gắn cứng với đúng mã commit HEAD (hiện là '$live_st')."
+            missing_ev_vi="Biên nhận semantic_gate KHÔNG thiếu (đang current/$sem_verd); chỉ khi bật '/flow auto' (auto=$auto_st) hoặc cần biên nhận live khớp HEAD mới thì mới cần thêm 1 lần chạy thật 'attest live-verify' tại HEAD."
           else
-            next_step_vi="KHÔNG cần ký lại semantic_gate cho $cid (vẫn current/pass qua commit ngoài phạm vi); chuyển sang thẻ tiếp theo hoặc chạy 'flow.sh retro' để đúc kết bài học (khi người dùng xác nhận)."
-            why_vi="Commit mới nằm ngoài phạm vi file và hợp đồng của $cid nên biên nhận semantic_gate giữ nguyên hiệu lực current theo quy tắc kế thừa nhánh của receipt v1."
+            next_step_vi="KHÔNG cần ký lại semantic_gate cho $cid (vẫn current/$sem_verd qua commit ngoài phạm vi); chuyển sang thẻ tiếp theo hoặc chạy 'flow.sh retro' để đúc kết bài học (khi người dùng xác nhận)."
+            why_vi="Commit mới nằm ngoài phạm vi file và hợp đồng của $cid nên biên nhận semantic_gate giữ nguyên hiệu lực current ($sem_verd) theo quy tắc kế thừa nhánh của receipt v1."
             missing_ev_vi="Không thiếu biên nhận semantic_gate cho $cid; nếu muốn bật '/flow auto' thì cần thêm biên nhận live_verify chạy thật tại HEAD (hoặc hoàn tất RETRO.md khi đóng vòng)."
           fi
-        elif [ "$auto_st" = "ACTIVE" ] && { [ "$sem_st" != "current" ] || [ "$live_st" != "current" ]; }; then
-          summary_vi="Thẻ $cid có status: done nhưng chế độ auto đang ACTIVE mà biên nhận chưa đủ (semantic=$sem_st, live_verify=$live_st)."
-          next_step_vi="Ký bổ sung biên nhận còn thiếu ('flow.sh attest semantic --card $cid ...' / 'flow.sh attest live-verify $cid ...') trên cây Git sạch trước khi tiếp tục '/flow auto' (chờ người dùng xác nhận)."
-          why_vi="Khi '/flow auto' đang bật, cả hai biên nhận semantic_gate và live_verify đều bắt buộc ở trạng thái current tại HEAD."
-          missing_ev_vi="Biên nhận flow-attestation/v1 trạng thái current (pass) cho phần còn '$sem_st'/'$live_st' trên HEAD sạch."
+        elif [ "$auto_enf" = "1" ] && { [ "$auto_st" != "ACTIVE" ] || [ "$sem_st" != "current" ] || [ "$live_st" != "current" ] || [ "$sem_verd" = "override" ]; }; then
+          summary_vi="Thẻ $cid có status: done nhưng chính sách auto đang cưỡng chế (auto=$auto_st) mà biên nhận chưa khép kín pass (semantic=$sem_st/$sem_verd, live_verify=$live_st)."
+          next_step_vi="Ký/khôi phục biên nhận còn thiếu ('flow.sh attest semantic --card $cid ...' / 'flow.sh attest live-verify $cid ...', và làm mới 'flow.sh auto' nếu auto=$auto_st) trên cây Git sạch trước khi tiếp tục '/flow auto' (chờ người dùng xác nhận)."
+          why_vi="Khi auto-state khác INACTIVE ($auto_st), Flow bắt buộc biên nhận hợp lệ current trên HEAD để không vượt cổng tự động."
+          missing_ev_vi="Biên nhận flow-attestation/v1 trạng thái current (pass) cho cả semantic_gate và live_verify trên HEAD sạch (cùng auto-state ACTIVE hợp lệ)."
         else
-          summary_vi="Thẻ $cid ($ctitle) đã hoàn tất hợp lệ (status: done, bằng chứng thực tế đạt ${ev_score}/2, semantic=$sem_st, live_verify=$live_st)."
+          summary_vi="Thẻ $cid ($ctitle) đã hoàn tất (status: done, bằng chứng thực tế đạt ${ev_score}/2, semantic=$sem_note, live_verify=$live_st)."
           next_step_vi="Thực hiện bước tiếp theo của dự án: '$na' (chỉ chạy lệnh khi người dùng xác nhận)."
           why_vi="Thẻ $cid đã thỏa mãn cổng kiểm tra và bằng chứng thực tế hiện tại."
           missing_ev_vi="Nếu còn thẻ todo khác thì hoàn tất bằng chứng chạy thật cho thẻ đó; nếu toàn bộ thẻ đã xong thì ghi đúc kết vào RETRO.md qua '/flow retro'."
         fi
       fi
     elif [ "$idx" -lt 0 ]; then
-      # Planning not started yet — check brownfield inspection file OR existing codebase markers!
+      # Planning not started yet — check brownfield inspection file (blocked OR clean) OR existing codebase markers!
       local bf_markers=""
       if [ -f "$FLOW_DIR/00-inspect.md" ] && ! inspect_gate_clean; then
         local insp_out insp_fill insp_box
@@ -430,15 +497,21 @@ EOF
         next_step_vi="Hoàn tất thông tin khảo sát thật trong flow/00-inspect.md (${insp_fill:+xóa [FILL] từ $insp_fill; }${insp_box:+tích '- [x]' từ $insp_box}) rồi chạy 'flow.sh assess' (khi người dùng xác nhận)."
         why_vi="Bản khảo sát brownfield flow/00-inspect.md phải qua cổng cơ học trước khi mở kế hoạch thay đổi nhỏ để không phá vỡ hệ thống sẵn có."
         missing_ev_vi="File flow/00-inspect.md hết sạch [FILL: ...] và tích đủ '- [x]' dựa trên mã nguồn thật trong repo; ở bước giao hàng vẫn cần bằng chứng chạy thật ($done_short)."
+      elif [ -f "$FLOW_DIR/00-inspect.md" ] && inspect_gate_clean; then
+        summary_vi="Bản khảo sát hiện trạng brownfield flow/00-inspect.md đã PASS cổng cơ học; hiện chưa mở Stage 00 (flow/00-idea.md) (loại: $ptype, chế độ: $mode_val)."
+        question_vi="Nếu thay đổi nhỏ (delta) trên repo hiện có còn 1 quyết định phạm vi quan trọng chưa chốt thì hỏi đúng 1 câu đó (kèm xác nhận chạy 'flow.sh next' để mở Stage 00)."
+        next_step_vi="Khi người dùng xác nhận, chạy 'flow.sh next' (hoặc bật 'flow.sh mode work' trước nếu muốn AI soạn nháp) để mở Stage 00 (flow/00-idea.md) nối tiếp từ bản khảo sát flow/00-inspect.md."
+        why_vi="Cổng khảo sát hiện trạng flow/00-inspect.md đã sạch nên dự án sẵn sàng mở Stage 00 để khóa phạm vi thay đổi nhỏ."
+        missing_ev_vi="File flow/00-idea.md được mở và điền nội dung thật, tích '- [x]' tại ## Gate; ở bước giao hàng vẫn cần bằng chứng chạy thật ($done_short)."
       elif bf_markers="$(_vi_detect_brownfield_markers)"; then
         summary_vi="Repo ĐÃ CÓ SẴN MÃ NGUỒN ($bf_markers) nhưng chưa có thư mục flow/ và chưa chạy khảo sát hiện trạng flow/00-inspect.md (loại: $ptype, chế độ: $mode_val)."
-        question_vi="Hỏi tối đa 1 quyết định nghiệp vụ/phạm vi quan trọng nhất còn chưa rõ của thay đổi nhỏ trên repo này (kèm xác nhận chạy khảo sát '/flow assess' và bật '/flow mode work' nếu muốn AI soạn nháp)."
-        next_step_vi="Chốt 1 quyết định còn thiếu (nếu có), sau đó chạy 'flow.sh assess' để khảo sát hiện trạng repo vào flow/00-inspect.md theo hướng thay đổi nhỏ (delta) trước khi mở các bước kế hoạch (chờ người dùng xác nhận, không tự chạy lệnh ghi)."
+        question_vi="CHỈ hỏi ĐÚNG 1 câu quyết định nghiệp vụ/phạm vi quan trọng nhất còn chưa rõ của thay đổi nhỏ trên repo này (TUYỆT ĐỐI không hỏi gộp thêm câu thứ hai về 'work hay teach'; đưa đề xuất chạy '/flow assess' vào mục Việc tiếp theo của thẻ)."
+        next_step_vi="Sau khi chốt 1 quyết định trên và được người dùng đồng ý, chạy 'flow.sh assess' để khảo sát hiện trạng repo vào flow/00-inspect.md theo hướng thay đổi nhỏ (delta) trước khi mở kế hoạch 00..05 (không tự chạy lệnh ghi)."
         why_vi="Repo đã có code hiện hữu ($bf_markers); chạy '/flow assess' giúp khóa kiến trúc, test sẵn có và rủi ro trên repo cũ thay vì lên kế hoạch từ trang trắng."
-        missing_ev_vi="Bản khảo sát flow/00-inspect.md sạch lỗi gate (đối chiếu code thật, không còn [FILL: ...], tích '- [x]') và khi hoàn tất thẻ tính năng phải có bằng chứng chạy thật ($done_short)."
+        missing_ev_vi="Bản khảo sát flow/00-inspect.md sạch lỗi gate (đối chiếu code thật, không còn [FILL: ...], tích '- [x]'), tiếp theo là hợp đồng 05-contract.md và khi hoàn tất thẻ tính năng phải có bằng chứng chạy thật ($done_short)."
       else
         summary_vi="Dự án mới hoàn toàn (chưa có thư mục flow/ và chưa có mã nguồn sẵn; loại dự án: $ptype, chế độ mặc định: $mode_val)."
-        question_vi="Hỏi tối đa 1 quyết định phạm vi quan trọng nhất còn thiếu của ý tưởng web (kèm xác nhận muốn AI soạn nháp từng bước với '/flow mode work' hay tự điền ở chế độ 'teach')."
+        question_vi="CHỈ hỏi ĐÚNG 1 câu duy nhất: nếu ý tưởng còn 1 quy tắc sản phẩm/phạm vi chưa chốt thì chỉ hỏi đúng 1 câu đó (TUYỆT ĐỐI không hỏi gộp thêm câu thứ hai chọn 'mode work hay teach' — chỉ hỏi xác nhận bật '/flow mode work' khi không còn quyết định sản phẩm nào bỏ ngỏ)."
         next_step_vi="Sau khi người dùng xác nhận, chạy 'flow.sh mode work' (nếu chọn AI soạn nháp) rồi chạy 'flow.sh next' để mở Stage 00 (flow/00-idea.md) — không tự chạy lệnh ghi khi chưa được đồng ý."
         why_vi="Dự án chưa khởi tạo Stage 00 nên cần khóa bài toán, người dùng mục tiêu và tiêu chí kiểm chứng trước khi viết code."
         missing_ev_vi="File flow/00-idea.md được điền nội dung thật (xóa trọn các cụm [FILL: ...]), tích '- [x]' tại ## Gate; và khi hoàn tất sản phẩm phải có bằng chứng chạy thật ($done_short)."
@@ -479,7 +552,7 @@ EOF
         summary_vi="Đang ở giai đoạn kế hoạch '$cur'${dwell:+ (đã ở đây $dwell)}; cổng '$blocked' đang BLOCKED (stage semantic receipt: $st_rcp)."
         next_step_vi="Sửa lỗi gate trong flow/$blocked.md (${first_fill:+xóa và điền thật [FILL] tại $first_fill; }${first_mid:+xử lý '$first_mid'; }${first_box:+kiểm tra rồi tích '- [x]' tại $first_box}) sau đó chạy 'flow.sh next' (khi người dùng xác nhận)."
         why_vi="Cổng cơ học của flow/$blocked.md chưa sạch nên chưa thể mở bước tiếp theo."
-        missing_ev_vi="File flow/$blocked.md sạch 100% [FILL: ...], không còn ô '- [ ]' bỏ sót (kể cả ## Open decisions), vượt qua kiểm tra ngữ nghĩa gate-examples.md$([ "$auto_st" = "ACTIVE" ] && printf ' và có biên nhận semantic_gate current' || true)."
+        missing_ev_vi="File flow/$blocked.md sạch 100% [FILL: ...], không còn ô '- [ ]' bỏ sót (kể cả ## Open decisions), vượt qua kiểm tra ngữ nghĩa gate-examples.md$([ "$auto_enf" = "1" ] && printf ' và có biên nhận semantic_gate current' || true)."
       elif [ "$idx" -lt "$LAST_STAGE_IDX" ]; then
         local od_any=""
         od_any="$(_vi_first_open_decision || true)"
@@ -487,7 +560,7 @@ EOF
         summary_vi="Giai đoạn '$cur'${dwell:+ ($dwell)} đã PASS cổng cơ học (stage semantic receipt: $st_rcp)."
         next_step_vi="Đối chiếu ngữ nghĩa flow/$cur.md với references/gate-examples.md, rồi chạy 'flow.sh next' để mở giai đoạn kế tiếp (chỉ chạy khi người dùng xác nhận)."
         why_vi="Cổng cơ học của flow/$cur.md đã sạch; cần xác nhận chất lượng nội dung thực tế trước khi chuyển giai đoạn."
-        missing_ev_vi="Kiểm tra ngữ nghĩa không có trích dẫn bịa hay hạ bậc độ khó giả (grade-laundering)$([ "$auto_st" = "ACTIVE" ] && printf ', kèm biên nhận attest semantic cho %s' "$cur" || true)."
+        missing_ev_vi="Kiểm tra ngữ nghĩa không có trích dẫn bịa hay hạ bậc độ khó giả (grade-laundering)$([ "$auto_enf" = "1" ] && printf ', kèm biên nhận attest semantic cho %s' "$cur" || true)."
       else
         summary_vi="Toàn bộ 6 giai đoạn kế hoạch (00-idea -> 05-contract) đã PASS cổng cơ học, hiện chưa cắt thẻ việc nào (cards: 0)."
         next_step_vi="Khi người dùng xác nhận, chạy 'flow.sh card' để tạo thẻ việc C-001 theo đúng FRn trong PRD và hợp đồng 05-contract.md."

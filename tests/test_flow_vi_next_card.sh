@@ -236,8 +236,35 @@ git -C "$SB" commit -q -m "docs: unrelated note R2"
 
 out_oos="$(bash "$RUN" resume --vi 2>&1)"; rc_oos=$?
 ck 0 "$rc_oos" "resume --vi after out-of-scope commit exits 0"
-has "$out_oos" "card_semantic=current (HỢP LỆ — giữ nguyên hiệu lực qua commit mới ngoài phạm vi card, KHÔNG bị stale)" "confirms semantic receipt survived out-of-scope commit"
+has "$out_oos" "card_semantic=current (pass, HỢP LỆ — giữ nguyên hiệu lực qua commit mới ngoài phạm vi card, KHÔNG bị stale)" "confirms semantic receipt survived out-of-scope commit"
 has "$out_oos" "KHÔNG cần ký lại semantic_gate cho C-001" "advises not re-minting surviving semantic receipt"
+
+# Test verdict: override accuracy (reports override, never falsely claims pass/verified)
+sem_rcp="$SB/.flow/attestations/semantic_gate/card-C-001.receipt"
+sem_bak="$(cat "$sem_rcp")"
+awk '{sub(/^verdict: pass$/, "verdict: override"); print}' "$sem_rcp" > "$sem_rcp.tmp" && mv "$sem_rcp.tmp" "$sem_rcp"
+out_ovr="$(bash "$RUN" resume --vi 2>&1)"
+has "$out_ovr" "card_semantic=current (override, HỢP LỆ" "distinguishes override verdict on surviving semantic receipt"
+has "$out_ovr" "override không được tính là verified" "does not falsely promise handoff-evidence = verified when verdict is override"
+printf '%s
+' "$sem_bak" > "$sem_rcp"
+
+# Test live_verify=red under auto=INACTIVE (must warn, never report clean completion)
+live_rcp="$SB/.flow/attestations/live_verify/card-C-001.receipt"
+live_bak="$(cat "$live_rcp")"
+awk '{sub(/^verdict: pass$/, "verdict: fail"); print}' "$live_rcp" > "$live_rcp.tmp" && mv "$live_rcp.tmp" "$live_rcp"
+out_red="$(bash "$RUN" resume --vi 2>&1)"
+has "$out_red" "live_verify='red'" "flags live_verify=red even when auto is INACTIVE"
+no "$out_red" "đã hoàn tất (" "never claims card completed cleanly when live_verify is red"
+printf '%s
+' "$live_bak" > "$live_rcp"
+
+# Test STALE/INVALID .flow/auto-state still treated as enforcing
+printf 'corrupted_auto_state
+' > "$SB/.flow/auto-state"
+out_autoinv="$(bash "$RUN" resume --vi 2>&1)"
+has "$out_autoinv" "auto: INVALID" "reports INVALID auto-state"
+rm -f "$SB/.flow/auto-state"
 
 # Now make an IN-SCOPE commit R3 (modifies src/app.js which C-001 touched in R0..R1)
 printf 'v2 in-scope modification\n' > "$SB/src/app.js"
@@ -292,9 +319,86 @@ copy_skill="$(mktemp -d)"
 cp -R "$ROOT/skills/flow" "$copy_skill/flow"
 rm -f "$copy_skill/flow/runner/next_card_vi.sh"
 del_st="$(bash "$copy_skill/flow/runner/flow.sh" status --vi 2>&1)"; rc_del_st=$?
+del_rs="$(bash "$copy_skill/flow/runner/flow.sh" resume --vi 2>&1)"; rc_del_rs=$?
 rm -rf "$copy_skill"
 ck 0 "$rc_del_st" "deleting next_card_vi.sh still exits 0 on status --vi"
 ck "$base_st" "$del_st" "deleting next_card_vi.sh falls back cleanly to baseline status"
+ck 0 "$rc_del_rs" "deleting next_card_vi.sh still exits 0 on resume --vi"
+ck "$base_rs" "$del_rs" "deleting next_card_vi.sh falls back cleanly to baseline resume"
+
+echo "G) Code-review hardening regressions (boundary redaction, UTF-8, traversal/symlink, spaced root, clean 00-inspect, CRLF, live=red)"
+# 1. Pre-redaction truncation & valid multibyte Vietnamese UTF-8
+newsb
+for s in 00-idea 01-research 02-scope 03-prd 04-adr 05-contract; do clean_stage "$s"; done
+mkdir -p "$SB/cards"
+# Place a 40-char ghp_ secret straddling char 110..150 + dense Vietnamese multibyte vowels
+pad_vi="Kiểm chứng hệ thống đặt lịch trực tuyến cho tiệm bánh mì Việt Nam ở quận Phú Nhuận rất kỹ lưỡng "
+cat > "$SB/cards/C-001.md" <<EOF
+# C-001 — Thẻ kiểm tra biên cắt UTF-8
+status: todo
+deps: none
+## Scope
+${pad_vi}${pad_vi}
+## Allowed files
+src/booking.ts\r
+## Verify
+- [ ] curl -H "X-Token: ${pad_vi}ghp_SECRET7890123456789012345678901234567890"
+## Done-evidence
+live url
+## Evidence
+(empty until done)
+EOF
+# Convert C-001.md to CRLF to test mawk/BSD awk CRLF resilience simultaneously
+python3 -c 'import sys; p=sys.argv[1]; d=open(p,"rb").read().replace(b"\r\n",b"\n").replace(b"\n",b"\r\n"); open(p,"wb").write(d)' "$SB/cards/C-001.md"
+out_utf="$(bash "$RUN" resume --vi 2>&1)"; rc_utf=$?
+ck 0 "$rc_utf" "resume --vi on CRLF + multibyte card exits 0"
+no "$out_utf" "ghp_SECRET" "credential straddling truncation boundary is fully redacted before slicing"
+has "$out_utf" "files:   src/booking.ts" "CRLF card preserves Allowed files line"
+utf_valid="$(python3 -c 'import sys; data=sys.stdin.buffer.read(); data.decode("utf-8"); print("VALID_UTF8")' <<< "$out_utf" 2>/dev/null || echo "BAD_UTF8")"
+ck "VALID_UTF8" "$utf_valid" "truncated Vietnamese output remains 100% valid UTF-8"
+
+# 2. Path traversal & symlink rejection on --card ... --vi, plus incomplete-planning warning
+printf 'TOP_SECRET_OUTSIDE\n' > "$SB/secret.md"
+bash "$RUN" resume --card "C-0/../../secret" --vi >/dev/null 2>&1; ck 2 "$?" "path traversal --card C-0/../../secret --vi rejected with exit 2"
+ln -s "$SB/secret.md" "$SB/cards/C-009.md"
+bash "$RUN" resume --card C-009 --vi >/dev/null 2>&1; ck 1 "$?" "symlinked card C-009.md rejected with exit 1"
+rm -f "$SB/cards/C-009.md" "$SB/flow/05-contract.md"
+out_unplanned="$(bash "$RUN" resume --card C-001 --vi 2>&1)"; rc_unp=$?
+ck 0 "$rc_unp" "resume --card C-001 --vi when 05-contract missing exits 0"
+has "$out_unplanned" "CHƯA hoàn tất sạch" "does not falsely claim planning 00..05 passed when a stage is missing"
+
+# 3. Clean flow/00-inspect.md at idx=-1 advances to flow.sh next (no assess loop) & empty <title></title> safety
+newsb
+printf '{"name":"web-cu"}\n' > "$SB/package.json"
+printf '<html><head><title></title></head></html>\n' > "$SB/index.html"
+out_empty_title="$(bash "$RUN" status --vi 2>&1)"
+no "$out_empty_title" "<title>" "empty <title></title> does not leak raw HTML tag"
+mkdir -p "$SB/flow"
+printf '# 00-inspect\n## Gate\n- [x] inspected\n' > "$SB/flow/00-inspect.md"
+out_insp_clean="$(bash "$RUN" status --vi 2>&1)"
+has "$out_insp_clean" "flow/00-inspect.md đã PASS" "recognizes clean brownfield 00-inspect.md"
+has "$out_insp_clean" "flow.sh next" "directs clean 00-inspect.md to flow.sh next instead of looping on assess"
+
+# 4. Spaced project path preserves ## Open decisions extraction
+clean
+SB="$(mktemp -d)/Dự án có dấu cách"
+mkdir -p "$SB"
+export FLOW_PROJECT_ROOT="$SB"
+clean_stage 00-idea
+clean_stage 01-research
+cat > "$SB/flow/02-scope.md" <<'EOF'
+# 02-scope
+## Gate
+- [x] ok
+## Features in v1
+- Đặt lịch | Impact: H | Grade: A
+## Open decisions
+- [ ] Cho phép đặt lịch không cần tạo tài khoản?
+EOF
+out_spaced="$(bash "$RUN" resume --vi 2>&1)"
+has "$out_spaced" "02-scope.md: Cho phép đặt lịch không cần tạo tài khoản?" "spaced project root extracts ## Open decisions accurately"
+rm -rf "$(dirname "$SB")"
+SB=""
 
 echo
 echo "RESULT: $pass passed, $fail failed"

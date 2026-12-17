@@ -132,11 +132,12 @@ review and CI acceptance are complete; see the [v1 migration guide](https://gith
      resume/check work in a fresh session (without typing another `/flow <verb>`), run **one**
      read-only call first — `flow.sh resume --vi` (if `flow/` or `cards/` exists) or
      `flow.sh status --vi` (otherwise) — with **no extra reference-file reads needed** before
-     answering. Relay a brief Vietnamese summary (`bạn`/`mình`), ask **at most ONE** critical
-     missing decision (`quyết định cần chốt`; ask **0** questions when decisions/contracts are
-     already on disk), render **only ONE** advisory card (**Việc tiếp theo** / **Vì sao** /
-     **Bằng chứng còn thiếu** — green tests never substitute for real running proof), and
-     **STOP** without running any mutating command or editing repo files.
+     answering. Relay a brief Vietnamese summary (`bạn`/`mình`), enforce a strict **<= 1
+     question total** cap (if 1 product/scope decision is open, ask **only** that 1 question —
+     never bundle a second `mode work vs teach` choice question; ask **0** questions when
+     decisions/contracts are already on disk), render **only ONE** advisory card (**Việc tiếp
+     theo** / **Vì sao** / **Bằng chứng còn thiếu** — green tests never substitute for real
+     running proof), and **STOP** without running any mutating command or editing repo files.
 2. **Always call `flow.sh` first** and relay exit + output (`/flow`, `next`, `check`,
    `resume`, `doctor`). Lock BLOCKED → STOP. Treat `PIN v1` and inactive-`auto`
    receipt warnings as host-internal metadata (never dump `PIN v1` as user prose);
