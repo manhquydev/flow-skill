@@ -16,11 +16,32 @@ permissions:
   contents: read
 
 jobs:
+  windows-unc-benchmark:
+    if: github.event_name == 'workflow_dispatch' && github.ref_name == 'perf/windows-unc-root-walk-154-bench'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+      - name: Run Issue #154 Windows UNC root-walk benchmark
+        run: bash scripts/bench-windows-154.sh --out bench-154-results.json
+        shell: bash
+      - name: Upload benchmark results artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-154-windows-results
+          path: bench-154-results.json
+          retention-days: 14
+          if-no-files-found: error
+
   # v0.22 (validation V3): repo is now public, GH Actions minutes are free - this job
   # replaces the parked Azure Pipelines setup as the real cross-OS gate for the bash test
   # suite (skills/flow's own runner + references, not the npm-wrapper). azure-pipelines.yml
   # is demoted to an unused fallback; the operator setup task it was waiting on is closed.
   bash-suite:
+    if: "!(github.event_name == 'workflow_dispatch' && github.ref_name == 'perf/windows-unc-root-walk-154-bench')"
     strategy:
       fail-fast: false
       matrix:
@@ -96,6 +117,7 @@ jobs:
   # Each consumer executes its real release/installed-package assertions once per OS.
   # The core scenarios remain in bash-suite; these groups are a disjoint partition.
   release-consumers:
+    if: "!(github.event_name == 'workflow_dispatch' && github.ref_name == 'perf/windows-unc-root-walk-154-bench')"
     strategy:
       fail-fast: false
       matrix:
@@ -121,6 +143,7 @@ jobs:
   # Product operations cannot advance when Python is unavailable or explicitly disabled;
   # help/doctor remain usable so the operator can diagnose and fix the environment.
   python-required-refusal:
+    if: "!(github.event_name == 'workflow_dispatch' && github.ref_name == 'perf/windows-unc-root-walk-154-bench')"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -155,6 +178,7 @@ jobs:
         shell: bash
 
   test:
+    if: "!(github.event_name == 'workflow_dispatch' && github.ref_name == 'perf/windows-unc-root-walk-154-bench')"
     strategy:
       fail-fast: false
       matrix:
@@ -216,6 +240,7 @@ jobs:
   # Credentialless pack → tarball --compare → install → e2e on the INSTALLED runner.
   # Ubuntu only (Windows budget). Local entry point: bash scripts/pack-rehearsal.sh
   pack-rehearsal:
+    if: "!(github.event_name == 'workflow_dispatch' && github.ref_name == 'perf/windows-unc-root-walk-154-bench')"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -238,6 +263,7 @@ jobs:
   # Keyless artifact replay. Skips-with-notice until the operator records a live
   # --record batch (27 judge + 1 probe). Never fabricate those transcripts.
   eval-replay:
+    if: "!(github.event_name == 'workflow_dispatch' && github.ref_name == 'perf/windows-unc-root-walk-154-bench')"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -271,7 +297,7 @@ jobs:
   all-checks-passed:
     needs: [bash-suite, release-consumers, python-required-refusal, test, pack-rehearsal, eval-replay]
     # bash-suite is the whole matrix: any failed/cancelled shard blocks this verdict.
-    if: always()
+    if: always() && !(github.event_name == 'workflow_dispatch' && github.ref_name == 'perf/windows-unc-root-walk-154-bench')
     runs-on: ubuntu-latest
     steps:
       - name: verdict

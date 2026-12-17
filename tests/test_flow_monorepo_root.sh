@@ -300,7 +300,9 @@ rm -rf "$SB"
 
 # Helper: extract any unintended leading-// Flow probes from bash -x trace output.
 find_unc_probes() {
-  printf '%s\n' "$1" | grep -E "(^|[[:space:]'\"])//(flow|cards|\.flow|\.claude|\.agents|MODE|RETRO\.md|DEBT\.md|PROJECT_TYPE)([/'\"[[:space:]]|$)" || true
+  local rc=0
+  printf '%s\n' "$1" | grep -E "(^|[[:space:]'\"=])//(flow|cards|\.flow|\.claude|\.agents|MODE|RETRO\.md|DEBT\.md|PROJECT_TYPE)([/'\"[:space:]]|$)" || rc=$?
+  [ "$rc" -le 1 ] || return "$rc"
 }
 
 echo "M) deep nested directories adopt valid ancestor roots across all 4 signatures without // probes"
@@ -365,12 +367,15 @@ case "$(uname -s)" in
         fi
       done
       if [ -n "$SUBST_DRV" ]; then
+        trap 'if [ -n "${SUBST_DRV:-}" ]; then subst "${SUBST_DRV}:" //d >/dev/null 2>&1 || cmd //c "subst ${SUBST_DRV}: /d" >/dev/null 2>&1 || true; fi' EXIT INT TERM
         drv_posix="/$(printf '%s' "$SUBST_DRV" | tr 'A-Z' 'a-z')"
         mkdir -p "$SB/rootproj/nested/leaf"
         out_drv_root="$(cd "$drv_posix" && unset FLOW_PROJECT_ROOT && HOME="$SB/home" FLOW_LOG_DISABLE=1 bash "$RUN" status 2>&1)"
         out_drv_nest="$(cd "$drv_posix/nested/leaf" && unset FLOW_PROJECT_ROOT && HOME="$SB/home" FLOW_LOG_DISABLE=1 bash "$RUN" status 2>&1)"
         x_drv_nest="$(cd "$drv_posix/nested/leaf" && unset FLOW_PROJECT_ROOT && HOME="$SB/home" FLOW_LOG_DISABLE=1 bash -x "$RUN" doctor --list 2>&1)"
-        subst "${SUBST_DRV}:" /d >/dev/null 2>&1 || cmd //c "subst ${SUBST_DRV}: /d" >/dev/null 2>&1 || true
+        subst "${SUBST_DRV}:" //d >/dev/null 2>&1 || cmd //c "subst ${SUBST_DRV}: /d" >/dev/null 2>&1 || true
+        SUBST_DRV=""
+        trap - EXIT INT TERM
         has "$out_drv_root" "00-idea" "Windows drive-root project ($drv_posix) resolves stage 00-idea directly"
         has "$out_drv_nest" "project: $drv_posix" "Windows nested dir under drive-root project adopts $drv_posix"
         ck "" "$(find_unc_probes "$x_drv_nest")" "Windows drive-root nested walk emits zero // probes"
@@ -392,6 +397,10 @@ ck "" "$(find_unc_probes "$x_doc_out")" "outside-project doctor --list walk emit
 
 x_slash_root="$(cd / && unset FLOW_PROJECT_ROOT && HOME="$SB/home" FLOW_LOG_DISABLE=1 bash -x "$RUN" doctor --list 2>&1)"
 ck "" "$(find_unc_probes "$x_slash_root")" "CWD=/ doctor --list emits zero // probes"
+x_slash_status="$(cd / && unset FLOW_PROJECT_ROOT && HOME="$SB/home" FLOW_LOG_DISABLE=1 bash -x "$RUN" status 2>&1)"
+ck "" "$(find_unc_probes "$x_slash_status")" "CWD=/ status emits zero // probes"
+x_slash_homes="$(cd / && unset FLOW_PROJECT_ROOT && HOME="$SB/home" FLOW_LOG_DISABLE=1 bash -x "$RUN" doctor --check install_homes 2>&1)"
+ck "" "$(find_unc_probes "$x_slash_homes")" "CWD=/ doctor --check install_homes emits zero // probes"
 rm -rf "$SB"
 
 echo
