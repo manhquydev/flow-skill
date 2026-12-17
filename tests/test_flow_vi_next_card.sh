@@ -245,7 +245,7 @@ sem_bak="$(cat "$sem_rcp")"
 awk '{sub(/^verdict: pass$/, "verdict: override"); print}' "$sem_rcp" > "$sem_rcp.tmp" && mv "$sem_rcp.tmp" "$sem_rcp"
 out_ovr="$(bash "$RUN" resume --vi 2>&1)"
 has "$out_ovr" "card_semantic=current (override, HỢP LỆ" "distinguishes override verdict on surviving semantic receipt"
-has "$out_ovr" "override không được tính là verified" "does not falsely promise handoff-evidence = verified when verdict is override"
+has "$out_ovr" "không phải 'verified'" "does not falsely promise handoff-evidence = verified when verdict is override"
 printf '%s
 ' "$sem_bak" > "$sem_rcp"
 
@@ -356,6 +356,13 @@ no "$out_utf" "ghp_SECRET" "credential straddling truncation boundary is fully r
 has "$out_utf" "files:   src/booking.ts" "CRLF card preserves Allowed files line"
 utf_valid="$(python3 -c 'import sys; data=sys.stdin.buffer.read(); data.decode("utf-8"); print("VALID_UTF8")' <<< "$out_utf" 2>/dev/null || echo "BAD_UTF8")"
 ck "VALID_UTF8" "$utf_valid" "truncated Vietnamese output remains 100% valid UTF-8"
+
+# Simulate Windows native Python cp1252:strict stdio on Vietnamese chars (Đ, ọ, ỏ, ờ — bytes 0x90/0x8D/0x8F)
+awk '{sub(/Thẻ kiểm tra biên cắt UTF-8/, "Đặt món phở bò tái nạm gầu gân sụn ọ ỏ ờ"); print}' "$SB/cards/C-001.md" > "$SB/cards/C-001.md.tmp" && mv "$SB/cards/C-001.md.tmp" "$SB/cards/C-001.md"
+out_cp1252="$(PYTHONIOENCODING=cp1252:strict bash "$RUN" resume --vi 2>&1)"; rc_cp1252=$?
+ck 0 "$rc_cp1252" "PYTHONIOENCODING=cp1252:strict exits 0 without crash"
+no "$out_cp1252" "UnicodeDecodeError" "no Python UnicodeDecodeError under cp1252 stdio"
+has "$out_cp1252" "Đặt món phở bò" "preserves Vietnamese Đ/ọ/ỏ/ờ title under cp1252 stdio"
 
 # 2. Path traversal & symlink rejection on --card ... --vi, plus incomplete-planning warning
 printf 'TOP_SECRET_OUTSIDE\n' > "$SB/secret.md"

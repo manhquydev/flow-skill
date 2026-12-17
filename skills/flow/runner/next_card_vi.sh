@@ -30,9 +30,9 @@ _vi_one_line_clean() { # $1 text, $2 max chars (default 200) — redacts BEFORE 
   py="$(_python 2>/dev/null || true)"
   if [ -n "$py" ]; then
     "$py" -c 'import sys
-s = sys.stdin.read().rstrip("\r\n")
+s = sys.stdin.buffer.read().decode("utf-8", "replace").rstrip("\r\n")
 n = int(sys.argv[1])
-sys.stdout.write(s[:n])' "$max" <<EOF
+sys.stdout.buffer.write(s[:n].encode("utf-8"))' "$max" <<EOF
 $cleaned
 EOF
   else
@@ -439,10 +439,11 @@ EOF
         fi
       else
         # Card has status: done — audit mechanical/world-state integrity AND v1 receipts!
-        local handoff_target="verified"
-        [ "$sem_verd" = "override" ] && handoff_target="override (lưu ý verdict override không được tính là verified)"
+        local handoff_target="verified" done_plan_note=""
+        [ "$sem_verd" = "override" ] && handoff_target="override (lưu ý verdict override được '/flow auto' chấp nhận nhưng handoff-evidence trả về 'override', không phải 'verified')"
+        [ "$plan_ok" -ne 1 ] && done_plan_note="$plan_prefix; "
         if [ "$ev_empty" -eq 1 ] || [ "$ev_score" -lt 2 ] || [ "$green_test_only" -eq 1 ] || [ "$v_done" -lt "$v_total" ] || [ -n "$card_fills" ]; then
-          summary_vi="CẢNH BÁO: cards/$cid.md đang ghi 'status: done' nhưng bằng chứng chạy thật chưa đạt chuẩn loại '$ptype' (Verify ${v_done}/${v_total}, score ${ev_score}/2, live_url=$has_live_url)."
+          summary_vi="${done_plan_note}CẢNH BÁO: cards/$cid.md đang ghi 'status: done' nhưng bằng chứng chạy thật chưa đạt chuẩn loại '$ptype' (Verify ${v_done}/${v_total}, score ${ev_score}/2, live_url=$has_live_url)."
           next_step_vi="KHÔNG công nhận $cid đã hoàn tất; bổ sung kiểm chứng chạy thật ngoài thực tế vào ## Evidence (và tích đủ Verify) rồi chạy 'flow.sh check $cid' (chờ người dùng xác nhận)."
           why_vi="Dòng 'status: done' trên giấy hoặc kết quả unit test xanh không đủ làm bằng chứng hoàn tất cho dự án '$ptype' (test xanh không thay được bằng chứng chạy thật)."
           missing_ev_vi="Bằng chứng thực tế hợp lệ trong cards/$cid.md (## Evidence): $done_short."
@@ -462,23 +463,30 @@ EOF
           why_vi="Sau thời điểm ký receipt trước đó, file thuộc phạm vi/hợp đồng của $cid (hoặc trạng thái sạch của cây Git: $wt_state) đã thay đổi khiến biên nhận semantic_gate chuyển sang '$sem_st' (cũ/không còn khớp code mới)."
           missing_ev_vi="Biên nhận flow-attestation/v1 mới đạt 'current' (pass) cho semantic_gate và live_verify của $cid trên commit HEAD sạch hiện tại (receipt cũ hoặc test xanh không thay được bằng chứng chạy thật ở commit mới)."
         elif [ "$sem_st" = "current" ] && [ "$sem_oos" = "1" ]; then
-          summary_vi="Thẻ $cid ($ctitle, status: done) giữ nguyên biên nhận ngữ nghĩa semantic_gate = current ($sem_verd, KHÔNG bị cũ/stale) sau commit mới ngoài phạm vi card (stage 05-contract semantic=$st05, live_verify=$live_st, auto=$auto_st)."
+          summary_vi="${done_plan_note}Thẻ $cid ($ctitle, status: done) giữ nguyên biên nhận ngữ nghĩa semantic_gate = current ($sem_verd, KHÔNG bị cũ/stale) sau commit mới ngoài phạm vi card (stage 05-contract semantic=$st05, live_verify=$live_st, auto=$auto_st)."
+          local auto_repair_hint=""
+          [ "$auto_enf" = "1" ] && [ "$auto_st" != "ACTIVE" ] && auto_repair_hint=" và làm mới 'flow.sh auto' (hoặc tắt bằng 'flow.sh auto stop' vì auto-state đang $auto_st)"
           if [ "$auto_enf" = "1" ] || [ "$live_st" = "stale" ]; then
-            next_step_vi="KHÔNG cần ký lại semantic_gate cho $cid (vì commit ngoài phạm vi không làm cũ semantic receipt); nếu cần chốt bàn giao tự động '/flow auto' (handoff-evidence -> $handoff_target) tại HEAD mới thì chạy lại 'flow.sh attest live-verify $cid ...', còn ở chế độ thủ công (auto: INACTIVE) có thể sang thẻ kế hoặc 'flow.sh retro' (khi người dùng xác nhận)."
-            why_vi="Cơ chế _att_card_paths_survive xác nhận mọi file và hợp đồng thuộc phạm vi $cid không bị đụng tới ở commit mới nên semantic_gate vẫn current ($sem_verd); riêng live_verify trong chuẩn receipt v1 luôn gắn cứng với đúng mã commit HEAD (hiện là '$live_st')."
-            missing_ev_vi="Biên nhận semantic_gate KHÔNG thiếu (đang current/$sem_verd); chỉ khi bật '/flow auto' (auto=$auto_st) hoặc cần biên nhận live khớp HEAD mới thì mới cần thêm 1 lần chạy thật 'attest live-verify' tại HEAD."
+            next_step_vi="KHÔNG cần ký lại semantic_gate cho $cid (vì commit ngoài phạm vi không làm cũ semantic receipt); nếu cần chốt bàn giao tự động '/flow auto' (handoff-evidence -> $handoff_target) tại HEAD mới thì chạy lại 'flow.sh attest live-verify $cid ...'${auto_repair_hint}, còn ở chế độ thủ công (auto: INACTIVE) có thể sang thẻ kế hoặc 'flow.sh retro' (khi người dùng xác nhận)."
+            why_vi="Cơ chế _att_card_paths_survive xác nhận mọi file và hợp đồng thuộc phạm vi $cid không bị đụng tới ở commit mới nên semantic_gate vẫn current ($sem_verd); riêng live_verify trong chuẩn receipt v1 luôn gắn cứng với đúng mã commit HEAD (hiện là '$live_st'${auto_repair_hint:+, auto=$auto_st})."
+            missing_ev_vi="Biên nhận semantic_gate KHÔNG thiếu (đang current/$sem_verd); chỉ khi chạy '/flow auto' (auto=$auto_st) hoặc cần biên nhận live khớp HEAD mới thì mới cần thêm 1 lần chạy thật 'attest live-verify' tại HEAD${auto_repair_hint:+ kèm auto-state ACTIVE}."
           else
             next_step_vi="KHÔNG cần ký lại semantic_gate cho $cid (vẫn current/$sem_verd qua commit ngoài phạm vi); chuyển sang thẻ tiếp theo hoặc chạy 'flow.sh retro' để đúc kết bài học (khi người dùng xác nhận)."
             why_vi="Commit mới nằm ngoài phạm vi file và hợp đồng của $cid nên biên nhận semantic_gate giữ nguyên hiệu lực current ($sem_verd) theo quy tắc kế thừa nhánh của receipt v1."
             missing_ev_vi="Không thiếu biên nhận semantic_gate cho $cid; nếu muốn bật '/flow auto' thì cần thêm biên nhận live_verify chạy thật tại HEAD (hoặc hoàn tất RETRO.md khi đóng vòng)."
           fi
-        elif [ "$auto_enf" = "1" ] && { [ "$auto_st" != "ACTIVE" ] || [ "$sem_st" != "current" ] || [ "$live_st" != "current" ] || [ "$sem_verd" = "override" ]; }; then
-          summary_vi="Thẻ $cid có status: done nhưng chính sách auto đang cưỡng chế (auto=$auto_st) mà biên nhận chưa khép kín pass (semantic=$sem_st/$sem_verd, live_verify=$live_st)."
-          next_step_vi="Ký/khôi phục biên nhận còn thiếu ('flow.sh attest semantic --card $cid ...' / 'flow.sh attest live-verify $cid ...', và làm mới 'flow.sh auto' nếu auto=$auto_st) trên cây Git sạch trước khi tiếp tục '/flow auto' (chờ người dùng xác nhận)."
-          why_vi="Khi auto-state khác INACTIVE ($auto_st), Flow bắt buộc biên nhận hợp lệ current trên HEAD để không vượt cổng tự động."
-          missing_ev_vi="Biên nhận flow-attestation/v1 trạng thái current (pass) cho cả semantic_gate và live_verify trên HEAD sạch (cùng auto-state ACTIVE hợp lệ)."
+        elif [ "$auto_enf" = "1" ] && { [ "$sem_st" != "current" ] || [ "$live_st" != "current" ]; }; then
+          summary_vi="${done_plan_note}Thẻ $cid có status: done nhưng chính sách auto đang cưỡng chế (auto=$auto_st) mà biên nhận thẻ chưa đủ current (semantic=$sem_st/$sem_verd, live_verify=$live_st)."
+          next_step_vi="Ký bổ sung biên nhận còn thiếu cho $cid ('flow.sh attest semantic --card $cid ...' nếu semantic != current; 'flow.sh attest live-verify $cid ...' nếu live_verify != current; và chạy 'flow.sh auto' hoặc 'flow.sh auto stop' nếu auto=$auto_st != ACTIVE) trên cây Git sạch (chờ người dùng xác nhận)."
+          why_vi="Khi auto-state đang cưỡng chế ($auto_st), Flow bắt buộc cả semantic_gate (pass|override) và live_verify (pass) của $cid ở trạng thái current trên HEAD."
+          missing_ev_vi="Biên nhận flow-attestation/v1 đạt current cho phần còn thiếu ($sem_st / $live_st) trên HEAD sạch$([ "$auto_st" != "ACTIVE" ] && printf ' và auto-state được làm mới về ACTIVE hoặc tắt bằng flow.sh auto stop' || true)."
+        elif [ "$auto_enf" = "1" ] && [ "$auto_st" != "ACTIVE" ]; then
+          summary_vi="${done_plan_note}Biên nhận thẻ $cid đều đang current (semantic=$sem_note, live_verify=$live_st), nhưng tệp trạng thái .flow/auto-state đang ở mức '$auto_st' nên '/flow auto' vẫn chặn cho tới khi làm mới hoặc tắt."
+          next_step_vi="Chạy 'flow.sh auto' để làm mới chính sách tự động về ACTIVE (hoặc chạy 'flow.sh auto stop' để về chế độ thủ công) khi người dùng xác nhận — không cần ký lại biên nhận của $cid."
+          why_vi="Biên nhận của $cid đã current, nhưng auto-state='$auto_st' (do hợp đồng Stage 05 hoặc phân loại rủi ro thay đổi, hoặc tệp auto-state lỗi) vẫn giữ chốt chặn cưỡng chế của Flow."
+          missing_ev_vi="Trạng thái .flow/auto-state hợp lệ ACTIVE (qua 'flow.sh auto' sau khi Stage 05 có receipt current) hoặc được tắt tường minh qua 'flow.sh auto stop'."
         else
-          summary_vi="Thẻ $cid ($ctitle) đã hoàn tất (status: done, bằng chứng thực tế đạt ${ev_score}/2, semantic=$sem_note, live_verify=$live_st)."
+          summary_vi="${done_plan_note}Thẻ $cid ($ctitle) đã hoàn tất (status: done, bằng chứng thực tế đạt ${ev_score}/2, semantic=$sem_note, live_verify=$live_st)."
           next_step_vi="Thực hiện bước tiếp theo của dự án: '$na' (chỉ chạy lệnh khi người dùng xác nhận)."
           why_vi="Thẻ $cid đã thỏa mãn cổng kiểm tra và bằng chứng thực tế hiện tại."
           missing_ev_vi="Nếu còn thẻ todo khác thì hoàn tất bằng chứng chạy thật cho thẻ đó; nếu toàn bộ thẻ đã xong thì ghi đúc kết vào RETRO.md qua '/flow retro'."
@@ -499,7 +507,7 @@ EOF
         missing_ev_vi="File flow/00-inspect.md hết sạch [FILL: ...] và tích đủ '- [x]' dựa trên mã nguồn thật trong repo; ở bước giao hàng vẫn cần bằng chứng chạy thật ($done_short)."
       elif [ -f "$FLOW_DIR/00-inspect.md" ] && inspect_gate_clean; then
         summary_vi="Bản khảo sát hiện trạng brownfield flow/00-inspect.md đã PASS cổng cơ học; hiện chưa mở Stage 00 (flow/00-idea.md) (loại: $ptype, chế độ: $mode_val)."
-        question_vi="Nếu thay đổi nhỏ (delta) trên repo hiện có còn 1 quyết định phạm vi quan trọng chưa chốt thì hỏi đúng 1 câu đó (kèm xác nhận chạy 'flow.sh next' để mở Stage 00)."
+        question_vi="CHỈ hỏi ĐÚNG 1 câu duy nhất nếu thay đổi nhỏ (delta) trên repo còn 1 quyết định phạm vi quan trọng chưa chốt (TUYỆT ĐỐI không hỏi gộp thêm câu thứ hai chọn 'work hay teach'; đưa đề xuất 'flow.sh next' vào mục Việc tiếp theo của thẻ)."
         next_step_vi="Khi người dùng xác nhận, chạy 'flow.sh next' (hoặc bật 'flow.sh mode work' trước nếu muốn AI soạn nháp) để mở Stage 00 (flow/00-idea.md) nối tiếp từ bản khảo sát flow/00-inspect.md."
         why_vi="Cổng khảo sát hiện trạng flow/00-inspect.md đã sạch nên dự án sẵn sàng mở Stage 00 để khóa phạm vi thay đổi nhỏ."
         missing_ev_vi="File flow/00-idea.md được mở và điền nội dung thật, tích '- [x]' tại ## Gate; ở bước giao hàng vẫn cần bằng chứng chạy thật ($done_short)."
