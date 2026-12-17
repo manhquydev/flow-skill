@@ -421,6 +421,13 @@ has "$out_lock" "Ai làm: Bạn kiểm tra/đóng phiên đang giữ khóa flow/
 has "$out_lock" "tuyệt đối không dùng FLOW_FORCE" "forbids FLOW_FORCE on live session"
 rm -f "$SB/flow/.lock"
 
+# Weak headless ppid:* lock (non-TTY without session id) must NOT falsely trigger foreign lock STOP
+printf '%s|ppid:host:12345|12345|host|auto\n' "$(date +%s)" > "$SB/flow/.lock"
+out_weak_lock="$(env -u FLOW_SESSION_ID -u CLAUDE_SESSION_ID -u CODEX_THREAD_ID -u TERM_SESSION_ID -u WT_SESSION bash "$RUN" resume --vi < /dev/null 2>&1)"; rc_weak_lock=$?
+ck 0 "$rc_weak_lock" "resume --vi under headless non-TTY with weak ppid:* lock exits 0"
+no "$out_weak_lock" "DỪNG (STOP)" "weak headless ppid:* lock never falsely triggers foreign-lock STOP"
+rm -f "$SB/flow/.lock"
+
 # Incompatible flag combinations fail closed with exit 2
 bash "$RUN" status --json --vi >/dev/null 2>&1; ck 2 "$?" "status --json --vi exits 2"
 bash "$RUN" status --vi --json >/dev/null 2>&1; ck 2 "$?" "status --vi --json exits 2"

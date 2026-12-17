@@ -417,10 +417,10 @@ EOF
     echo "  project: $ROOT"
     echo "  mode:    $mode_val | type: $ptype | auto: $auto_st"
 
-    # Foreign live lock check (advisory STOP; never blocks read-only status/resume)
+    # Foreign live lock check (advisory STOP; only when both owners are strong sid:/tty: locks, matching flow.sh)
     local me lock_active=0 lock_age=0
     me="$(flow_lock_owner)"
-    if _read_lock && [ -n "$LOCK_OWNER" ] && [ "$LOCK_OWNER" != "$me" ]; then
+    if _read_lock && [ -n "$LOCK_OWNER" ] && [ "$LOCK_OWNER" != "$me" ] && flow_owner_strong "$me" && flow_owner_strong "$LOCK_OWNER"; then
       lock_age=$(( $(_now) - LOCK_TS ))
       [ "$lock_age" -lt 0 ] && lock_age=0
       if [ "$lock_age" -lt "$FLOW_LOCK_TTL" ]; then
