@@ -38,22 +38,55 @@ _reject_unsafe_root_newlines() {
   esac
   return 0
 }
+# Normalize a base directory into $_FLOW_PFX so "${_FLOW_PFX}/child" never
+# synthesizes a leading "//child" (which MSYS2/Cygwin resolves as Win32 UNC
+# network share \\child, stalling ~10s per stat) when the base is "/" (or "///"),
+# while preserving an explicit UNC share ("//server/share") and Windows drive
+# root ("D:/" -> "D:"). Pure Bash 3.2 parameter expansion; zero subshells.
+_FLOW_PFX=""
+_flow_set_dir_prefix() {
+  _FLOW_PFX="$1"
+  case "$_FLOW_PFX" in
+    /) _FLOW_PFX=""; return 0 ;;
+    //[!/]*)
+      while [ "${_FLOW_PFX%/}" != "$_FLOW_PFX" ]; do
+        case "${_FLOW_PFX%/}" in
+          //[!/]*/[!/]*) _FLOW_PFX="${_FLOW_PFX%/}" ;;
+          *) break ;;
+        esac
+      done
+      return 0
+      ;;
+  esac
+  while [ "${_FLOW_PFX%/}" != "$_FLOW_PFX" ]; do
+    _FLOW_PFX="${_FLOW_PFX%/}"
+  done
+}
 if [ -n "${FLOW_PROJECT_ROOT:-}" ]; then
   ROOT="$FLOW_PROJECT_ROOT"
   _reject_unsafe_root_newlines "$ROOT" || { FLOW_IGNORE_UNSAFE=1; exit 1; }
 else
   ROOT="$PWD"
   _reject_unsafe_root_newlines "$ROOT" || { FLOW_IGNORE_UNSAFE=1; exit 1; }
-  if [ ! -d "$PWD/flow" ] && [ ! -d "$PWD/cards" ] && [ ! -d "$PWD/.flow" ]; then
+  _flow_set_dir_prefix "$PWD"
+  if [ ! -d "$_FLOW_PFX/flow" ] && [ ! -d "$_FLOW_PFX/cards" ] && [ ! -d "$_FLOW_PFX/.flow" ]; then
     _rd="$PWD"; _rn=0
     while [ "$_rn" -lt 24 ]; do
       _rp="$(dirname "$_rd")"; [ "$_rp" = "$_rd" ] && break    # reached filesystem root
+      case "$_rp" in
+        //|//[!/]*)
+          # Stepping from //server/share to bare //server (or //) leaves the UNC
+          # share root; probing //server/flow would query a nonexistent SMB share.
+          case "$_rp" in //[!/]*/[!/]*) : ;; *) break ;; esac
+          ;;
+      esac
       _rd="$_rp"; _rn=$((_rn + 1))
+      _flow_set_dir_prefix "$_rd"
       # Require a REAL flow signature, not just a dir literally named flow/ or cards/ (a bare 'flow/'
       # working folder — common, e.g. ~/flow — must NOT be adopted): a stage artifact, run-state, or
       # an actual card file. This keeps the walk from attaching telemetry to the wrong ancestor.
-      if [ -f "$_rd/flow/00-idea.md" ] || [ -f "$_rd/flow/00-inspect.md" ] || [ -d "$_rd/.flow" ] \
-         || { [ -d "$_rd/cards" ] && ls "$_rd"/cards/C-*.md >/dev/null 2>&1; }; then
+      if [ -f "$_FLOW_PFX/flow/00-idea.md" ] || [ -f "$_FLOW_PFX/flow/00-inspect.md" ] || [ -d "$_FLOW_PFX/.flow" ] \
+         || { [ -d "$_FLOW_PFX/cards" ] && ls "$_FLOW_PFX"/cards/C-*.md >/dev/null 2>&1; }; then
         ROOT="$_rd"; FLOW_ROOT_ADOPTED="$_rd"; break
       fi
     done
@@ -73,16 +106,17 @@ unset _physical_root
 [ -n "$FLOW_ROOT_ADOPTED" ] && printf 'note: using flow root %s (CWD is inside it; no flow/ here). Set FLOW_PROJECT_ROOT to override.\n' "$FLOW_ROOT_ADOPTED" >&2
 [ -n "${FLOW_ROOT_NEW:-}" ] && printf 'note: no Flow project found here or in ancestors - starting a new Flow project at %s (run /flow from your project root if you meant an existing one).\n' "$ROOT" >&2
 unset FLOW_ROOT_NEW
-FLOW_DIR="$ROOT/flow"
-CARDS_DIR="$ROOT/cards"
-MODE_FILE="$ROOT/MODE"
-RETRO_FILE="$ROOT/RETRO.md"
-DEBT_FILE="$ROOT/DEBT.md"
-PROJECT_TYPE_FILE="$ROOT/PROJECT_TYPE"
-SKIPPED_FILE="$ROOT/flow/.skipped"
-LOCK_FILE="$ROOT/flow/.lock"
-LOCK_DIR="$ROOT/flow/.lock.d"   # atomic claim dir (W5 guard); winner then writes $LOCK_FILE metadata
-LOCK_CLAIM="$ROOT/flow/.lock.claim" # atomic set -C / O_EXCL claim guard
+_flow_set_dir_prefix "$ROOT"
+FLOW_DIR="$_FLOW_PFX/flow"
+CARDS_DIR="$_FLOW_PFX/cards"
+MODE_FILE="$_FLOW_PFX/MODE"
+RETRO_FILE="$_FLOW_PFX/RETRO.md"
+DEBT_FILE="$_FLOW_PFX/DEBT.md"
+PROJECT_TYPE_FILE="$_FLOW_PFX/PROJECT_TYPE"
+SKIPPED_FILE="$FLOW_DIR/.skipped"
+LOCK_FILE="$FLOW_DIR/.lock"
+LOCK_DIR="$FLOW_DIR/.lock.d"   # atomic claim dir (W5 guard); winner then writes $LOCK_FILE metadata
+LOCK_CLAIM="$FLOW_DIR/.lock.claim" # atomic set -C / O_EXCL claim guard
 HARNESS_PY="$SCRIPT_DIR/../harness/flow_harness.py"
 
 # Native-invocation path for the harness script (PR93 root cause, evidence-verified):
@@ -129,7 +163,8 @@ EVAL_ROUTING_MAX_CALLS=90
 
 # Usage-log sinks (run-state dir, gitignored). Mechanical flight-recorder: every invocation
 # self-records here. Local-only, never transmitted. See flow/05-contract.md (this feature's plan).
-LOG_DIR="$ROOT/.flow"
+LOG_DIR="$_FLOW_PFX/.flow"
+unset _FLOW_PFX
 EVENTS_FILE="$LOG_DIR/events.jsonl"                       # per-project FULL event
 EVAL_RESULTS_FILE="$LOG_DIR/eval-results.jsonl"           # per-project eval-batch results
 EVAL_ROUTING_RESULTS_FILE="$LOG_DIR/eval-routing-results.jsonl"  # routing-judge batch results (separate stream)
@@ -504,8 +539,8 @@ _harness_run() {
   [ -f "$HARNESS_PY" ] || return 0
   local py; py="$(_python)"; [ -n "$py" ] || return 0
   local errf out rc=0
-  errf="$(mktemp 2>/dev/null || echo "$ROOT/.flow/.harness-err.$$")"
-  mkdir -p "$ROOT/.flow" 2>/dev/null || true
+  errf="$(mktemp 2>/dev/null || echo "$LOG_DIR/.harness-err.$$")"
+  mkdir -p "$LOG_DIR" 2>/dev/null || true
   # capture rc without flipping the caller's set -e state
   out="$(FLOW_PROJECT_ROOT="$ROOT" "$py" "$(_harness_native)" "$@" 2>"$errf")" || rc=$?
   _HARNESS_LAST_RC=$rc
@@ -618,7 +653,7 @@ harness_capture_checked() {
   [ -f "$HARNESS_PY" ] || return 4
   local py; py="$(_python)"; [ -n "$py" ] || return 4
   local errf out rc=0
-  errf="$(mktemp 2>/dev/null || echo "$ROOT/.flow/.harness-cap-err.$$")"
+  errf="$(mktemp 2>/dev/null || echo "$LOG_DIR/.harness-cap-err.$$")"
   out="$(_with_timeout "${FLOW_HARNESS_TIMEOUT:-20}" env FLOW_PROJECT_ROOT="$ROOT" \
     "$py" "$(_harness_native)" "$@" 2>"$errf")" || rc=$?
   if [ "$rc" = "124" ]; then
@@ -1459,7 +1494,7 @@ END {
   local decisions=""
   if harness_available; then
     local py; py="$(_python)"
-    local d_err; d_err="$(mktemp 2>/dev/null || echo "$ROOT/.flow/.dec-err.$$")"
+    local d_err; d_err="$(mktemp 2>/dev/null || echo "$LOG_DIR/.dec-err.$$")"
     if ! decisions="$(FLOW_PROJECT_ROOT="$ROOT" "$py" "$(_harness_native)" query decisions --story "$resume_card" 2>"$d_err")"; then
       local err_msg; err_msg="$(cat "$d_err" 2>/dev/null | _redact_secrets)"
       rm -f "$d_err"
@@ -1733,7 +1768,7 @@ cmd_resume() {
       local decisions=""
       if harness_available; then
         local py; py="$(_python)"
-        local d_err; d_err="$(mktemp 2>/dev/null || echo "$ROOT/.flow/.dec-err.$$")"
+        local d_err; d_err="$(mktemp 2>/dev/null || echo "$LOG_DIR/.dec-err.$$")"
         if ! decisions="$(FLOW_PROJECT_ROOT="$ROOT" "$py" "$(_harness_native)" query decisions --story "$resume_card" 2>"$d_err")"; then
           local err_msg; err_msg="$(cat "$d_err" 2>/dev/null)"
           rm -f "$d_err"
@@ -2403,7 +2438,7 @@ with open(out,"wb") as f:
 _verify_command_gate() { # $1 card id, $2 card file -> 0 pass / 1 fail
   local vc; vc="$(_card_verify_command "$2")"
   [ -n "$vc" ] || return 0
-  local approval="$ROOT/.flow/verify-allowlist" tf rc sha timeout started
+  local approval="$LOG_DIR/verify-allowlist" tf rc sha timeout started
   local expected line approved=0
   expected="$1$(printf '\t')$vc"
   if [ -f "$approval" ]; then
@@ -3511,8 +3546,8 @@ cmd_recall() {
   # reaches the operator at stage/card start. Silent when there is no data / no python.
   out="$(harness_emit rollup >/dev/null 2>&1; harness_emit usage --summary)"
   if [ -n "$out" ]; then echo; printf '%s\n' "$out" | sed 's/^/  /'; proj_any=1; fi
-  if [ -f "$ROOT/flow/constitution.md" ]; then
-    out="$(awk '/^[[:space:]]*```/{f=!f;next} f{next} /^[[:space:]]*\|/ && !/\|[[:space:]]*[Ii][Dd][[:space:]]*\|/ && !/\|[[:space:]]*:?-{2,}/{print}' "$ROOT/flow/constitution.md")"
+  if [ -f "$FLOW_DIR/constitution.md" ]; then
+    out="$(awk '/^[[:space:]]*```/{f=!f;next} f{next} /^[[:space:]]*\|/ && !/\|[[:space:]]*[Ii][Dd][[:space:]]*\|/ && !/\|[[:space:]]*:?-{2,}/{print}' "$FLOW_DIR/constitution.md")"
     if [ -n "$out" ]; then echo; echo "PROJECT CONSTITUTION (operator invariants to honor):"; printf '%s\n' "$out" | sed 's/^/  /'; proj_any=1; fi
   fi
   echo
@@ -4332,7 +4367,7 @@ cmd_doctor() {
 
   local ok=1
   local doctor_os; doctor_os="$(uname -s 2>/dev/null || echo unknown)"
-  local rec_file; rec_file="$(mktemp 2>/dev/null || echo "$ROOT/.flow/.doc-rec.$$")"
+  local rec_file; rec_file="$(mktemp 2>/dev/null || echo "$LOG_DIR/.doc-rec.$$")"
   : > "$rec_file"
 
   _record() {
@@ -4541,8 +4576,9 @@ cmd_doctor() {
     [ -d "$HOME/.cursor/skills/flow" ] && homes_found="${homes_found:+$homes_found, }cursor ($HOME/.cursor/skills/flow)"
     [ -d "$HOME/.gemini/antigravity-cli/skills/flow" ] && homes_found="${homes_found:+$homes_found, }antigravity-cli ($HOME/.gemini/antigravity-cli/skills/flow)"
     [ -d "$HOME/.gemini/config/skills/flow" ] && homes_found="${homes_found:+$homes_found, }antigravity-config ($HOME/.gemini/config/skills/flow)"
-    [ -d "$ROOT/.claude/skills/flow" ] && homes_found="${homes_found:+$homes_found, }project ($ROOT/.claude/skills/flow)"
-    [ -d "$ROOT/.agents/skills/flow" ] && homes_found="${homes_found:+$homes_found, }project ($ROOT/.agents/skills/flow)"
+    _flow_set_dir_prefix "$ROOT"
+    [ -d "$_FLOW_PFX/.claude/skills/flow" ] && homes_found="${homes_found:+$homes_found, }project ($_FLOW_PFX/.claude/skills/flow)"
+    [ -d "$_FLOW_PFX/.agents/skills/flow" ] && homes_found="${homes_found:+$homes_found, }project ($_FLOW_PFX/.agents/skills/flow)"
 
     if [ -n "$homes_found" ]; then
       [ "$opt_json" -eq 0 ] && echo "  install homes: $homes_found"
@@ -4688,7 +4724,7 @@ cmd_constitution() {
   # enforcing it at every gate would put an LLM token-tax on the hot path. The operator runs it
   # at the scope/PRD/contract seam. This is the mechanical half; the semantic challenge that
   # actually judges artifacts against the invariants lives in references/gate-rules.md.
-  local cf="$ROOT/flow/constitution.md"
+  local cf="$FLOW_DIR/constitution.md"
   if [ ! -f "$cf" ]; then
     echo "constitution: no flow/constitution.md - skipped (optional)."
     echo "  to enforce per-project invariants, copy the template and fill the invariant table:"

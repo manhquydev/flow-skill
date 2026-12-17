@@ -297,6 +297,112 @@ ec=0
 out="$(cd "$SB/caller" && CDPATH="$SB" HOME="$SB/home" FLOW_PROJECT_ROOT=repo FLOW_LIB_ONLY=1 bash -c '. "$1"; _ignore_run_state' _ "$RUN" 2>&1)" || ec=$?
 ck 0 "$ec" "direct exclude helper accepts valid relative root with CDPATH"
 rm -rf "$SB"
+
+# Helper: extract any unintended leading-// Flow probes from bash -x trace output.
+find_unc_probes() {
+  local rc=0
+  printf '%s\n' "$1" | grep -E "(^|[[:space:]'\"=])//(flow|cards|\.flow|\.claude|\.agents|MODE|RETRO\.md|DEBT\.md|PROJECT_TYPE)([/'\"[:space:]]|$)" || rc=$?
+  [ "$rc" -le 1 ] || return "$rc"
+}
+
+echo "M) deep nested directories adopt valid ancestor roots across all 4 signatures without // probes"
+for sig in idea inspect dotflow cards; do
+  SB="$(mktemp -d)"
+  mkdir -p "$SB/proj/apps/web/src/components" "$SB/home"
+  case "$sig" in
+    idea)    mkdir -p "$SB/proj/flow"; printf '# 00\n## Gate\n- [x] ok\n' > "$SB/proj/flow/00-idea.md" ;;
+    inspect) mkdir -p "$SB/proj/flow"; printf '# inspect\n## Gate\n- [x] ok\n' > "$SB/proj/flow/00-inspect.md" ;;
+    dotflow) mkdir -p "$SB/proj/.flow" ;;
+    cards)   mkdir -p "$SB/proj/cards"; printf '# C-001\nstatus: todo\n' > "$SB/proj/cards/C-001.md" ;;
+  esac
+  out="$(cd "$SB/proj/apps/web/src/components" && unset FLOW_PROJECT_ROOT && HOME="$SB/home" FLOW_LOG_DISABLE=1 bash "$RUN" status 2>&1)"
+  has "$out" "project: $SB/proj" "nested 4-level CWD adopts ancestor ($sig)"
+  xout="$(cd "$SB/proj/apps/web/src/components" && unset FLOW_PROJECT_ROOT && HOME="$SB/home" FLOW_LOG_DISABLE=1 bash -x "$RUN" doctor --list 2>&1)"
+  ck "" "$(find_unc_probes "$xout")" "nested walk ($sig) emits zero // probes"
+  rm -rf "$SB"
+done
+
+echo "N) project placed at a valid root (direct root, trailing-slash root, prefix normalizer, and Windows drive root if available)"
+SB="$(mktemp -d)"
+mkdir -p "$SB/rootproj/flow" "$SB/home"
+printf '# 00\n## Gate\n- [x] ok\n' > "$SB/rootproj/flow/00-idea.md"
+out_direct="$(cd "$SB/rootproj" && unset FLOW_PROJECT_ROOT && HOME="$SB/home" FLOW_LOG_DISABLE=1 bash "$RUN" status 2>&1)"
+has "$out_direct" "project: $SB/rootproj" "project at CWD root resolves directly"
+no  "$out_direct" "note: using flow root" "project at CWD root does not emit ancestor-adoption note"
+no  "$out_direct" "starting a new Flow project" "project at CWD root does not emit new-project note"
+x_direct="$(cd "$SB/rootproj" && unset FLOW_PROJECT_ROOT && HOME="$SB/home" FLOW_LOG_DISABLE=1 bash -x "$RUN" status 2>&1)"
+ck "" "$(find_unc_probes "$x_direct")" "project at CWD root emits zero // probes"
+
+out_slash="$(HOME="$SB/home" FLOW_LOG_DISABLE=1 FLOW_PROJECT_ROOT="$SB/rootproj/" bash "$RUN" status 2>&1)"
+has "$out_slash" "00-idea" "trailing-slash FLOW_PROJECT_ROOT finds stage 00-idea"
+
+# Prefix normalizer unit checks (/, ///, //, /d, D:/, //server/share, //server/share/)
+pfx_check="$(FLOW_PROJECT_ROOT="$SB/rootproj" FLOW_LIB_ONLY=1 bash -c '
+  . "$1"
+  for pair in "/|" "///|" "//|" "/d|/d" "/tmp/p/|/tmp/p" "D:/|D:" "D:/p/|D:/p" "//srv/shr|//srv/shr" "//srv/shr/|//srv/shr" "//srv/shr/sub/|//srv/shr/sub"; do
+    in="${pair%%|*}"; exp="${pair#*|}"
+    _flow_set_dir_prefix "$in"
+    if [ "$_FLOW_PFX" != "$exp" ]; then
+      printf "MISMATCH(%s):got=%s,exp=%s\n" "$in" "$_FLOW_PFX" "$exp"
+      exit 1
+    fi
+  done
+  printf "OK"
+' _ "$RUN" 2>&1)"
+ck "OK" "$pfx_check" "_flow_set_dir_prefix normalizes /, drive roots, and explicit UNC shares accurately"
+
+# On Windows Git Bash, if subst can map a temporary virtual drive root (e.g. Z:/ -> $SB/rootproj),
+# test BOTH direct drive-root CWD (/z) AND nested subdir (/z/nested/leaf -> adopts /z)!
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    if command -v subst >/dev/null 2>&1 && command -v cygpath >/dev/null 2>&1; then
+      SUBST_DRV=""
+      for L in Z Y X W V U T S R Q; do
+        if [ ! -d "/$(printf '%s' "$L" | tr 'A-Z' 'a-z')" ] && ! subst | grep -qi "^${L}:"; then
+          win_target="$(cygpath -w "$SB/rootproj")"
+          if subst "${L}:" "$win_target" >/dev/null 2>&1; then
+            SUBST_DRV="$L"
+            break
+          fi
+        fi
+      done
+      if [ -n "$SUBST_DRV" ]; then
+        trap 'if [ -n "${SUBST_DRV:-}" ]; then subst "${SUBST_DRV}:" //d >/dev/null 2>&1 || cmd //c "subst ${SUBST_DRV}: /d" >/dev/null 2>&1 || true; fi' EXIT INT TERM
+        drv_posix="/$(printf '%s' "$SUBST_DRV" | tr 'A-Z' 'a-z')"
+        mkdir -p "$SB/rootproj/nested/leaf"
+        out_drv_root="$(cd "$drv_posix" && unset FLOW_PROJECT_ROOT && HOME="$SB/home" FLOW_LOG_DISABLE=1 bash "$RUN" status 2>&1)"
+        out_drv_nest="$(cd "$drv_posix/nested/leaf" && unset FLOW_PROJECT_ROOT && HOME="$SB/home" FLOW_LOG_DISABLE=1 bash "$RUN" status 2>&1)"
+        x_drv_nest="$(cd "$drv_posix/nested/leaf" && unset FLOW_PROJECT_ROOT && HOME="$SB/home" FLOW_LOG_DISABLE=1 bash -x "$RUN" doctor --list 2>&1)"
+        subst "${SUBST_DRV}:" //d >/dev/null 2>&1 || cmd //c "subst ${SUBST_DRV}: /d" >/dev/null 2>&1 || true
+        SUBST_DRV=""
+        trap - EXIT INT TERM
+        has "$out_drv_root" "00-idea" "Windows drive-root project ($drv_posix) resolves stage 00-idea directly"
+        has "$out_drv_nest" "project: $drv_posix" "Windows nested dir under drive-root project adopts $drv_posix"
+        ck "" "$(find_unc_probes "$x_drv_nest")" "Windows drive-root nested walk emits zero // probes"
+      fi
+    fi
+    ;;
+esac
+rm -rf "$SB"
+
+echo "O) outside any Flow project (ancestor walk reaches filesystem root) and CWD=/ never probe //*"
+SB="$(mktemp -d)"
+mkdir -p "$SB/outside/plain" "$SB/home"
+x_outside="$(cd "$SB/outside/plain" && unset FLOW_PROJECT_ROOT && HOME="$SB/home" FLOW_LOG_DISABLE=1 bash -x "$RUN" status 2>&1)"
+ck "" "$(find_unc_probes "$x_outside")" "outside-project status walk to filesystem root emits zero // probes"
+has "$x_outside" "starting a new Flow project at $SB/outside/plain" "outside-project walk still announces new project root"
+
+x_doc_out="$(cd "$SB/outside/plain" && unset FLOW_PROJECT_ROOT && HOME="$SB/home" FLOW_LOG_DISABLE=1 bash -x "$RUN" doctor --list 2>&1)"
+ck "" "$(find_unc_probes "$x_doc_out")" "outside-project doctor --list walk emits zero // probes"
+
+x_slash_root="$(cd / && unset FLOW_PROJECT_ROOT && HOME="$SB/home" FLOW_LOG_DISABLE=1 bash -x "$RUN" doctor --list 2>&1)"
+ck "" "$(find_unc_probes "$x_slash_root")" "CWD=/ doctor --list emits zero // probes"
+x_slash_status="$(cd / && unset FLOW_PROJECT_ROOT && HOME="$SB/home" FLOW_LOG_DISABLE=1 bash -x "$RUN" status 2>&1)"
+ck "" "$(find_unc_probes "$x_slash_status")" "CWD=/ status emits zero // probes"
+x_slash_homes="$(cd / && unset FLOW_PROJECT_ROOT && HOME="$SB/home" FLOW_LOG_DISABLE=1 bash -x "$RUN" doctor --check install_homes 2>&1)"
+ck "" "$(find_unc_probes "$x_slash_homes")" "CWD=/ doctor --check install_homes emits zero // probes"
+rm -rf "$SB"
+
 echo
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
