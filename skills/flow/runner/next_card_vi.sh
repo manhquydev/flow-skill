@@ -23,6 +23,19 @@ _vi_mode_value() {
   printf '%s' "${m:-teach}"
 }
 
+_vi_pid_alive() { # $1 = numeric pid on same host -> 0 if alive, 1 if dead
+  local p="${1:-}"
+  case "$p" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$p" -gt 0 ] 2>/dev/null || return 1
+  if kill -0 "$p" 2>/dev/null; then return 0; fi
+  if [ -d "/proc" ]; then
+    [ -d "/proc/$p" ] && return 0
+    return 1
+  fi
+  ps -p "$p" >/dev/null 2>&1 && return 0
+  return 1
+}
+
 _vi_one_line_clean() { # $1 text, $2 max chars (default 200) — redacts BEFORE UTF-8 codepoint truncation
   local max="${2:-200}" cleaned py
   cleaned="$(printf '%s\n' "${1:-}" | _redact_secrets | tr '\r\n\t' '   ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//')"
@@ -147,7 +160,7 @@ _vi_web_changes_summary() (
           gsub(/^"|"$/, "", p)
           if (xy ~ /R/ && index(p, " -> ") > 0) sub(/.* -> /, "", p)
           gsub(/^"|"$/, "", p)
-          if (p == ".flow" || p ~ /^\.flow\//) next
+          if (p == ".flow" || p ~ /^\.flow\// || p ~ /^flow\/\.lock/ || p == "cards/.inflight") next
           if (p != "") print p
         }
       ' || true)"
@@ -417,14 +430,43 @@ EOF
     echo "  project: $ROOT"
     echo "  mode:    $mode_val | type: $ptype | auto: $auto_st"
 
-    # Foreign live lock check (advisory STOP; only when both owners are strong sid:/tty: locks, matching flow.sh)
-    local me lock_active=0 lock_age=0
+    # Foreign / live background lock check (advisory STOP; never blocks read-only status/resume).
+    # Distinguishes genuinely held locks from residual flow/.lock files left by already-exited commands:
+    #   1) Same host + numeric LOCK_PID: _vi_pid_alive is ground truth (matches flow.sh dead-PID reclaim).
+    #      Dead PID => prior command already finished (not held). Live PID (!= $$) => genuinely running
+    #      right now (including active background ppid:* jobs), unless owned by our own strong sid:/tty:/*.
+    #   2) Cross-host or empty LOCK_PID: trust strong foreign sid:/tty:/* within TTL (even when this
+    #      read-only probe runs headless without TTY/SID), while ignoring weak residual ppid:* locks.
+    #   3) Fresh mid-claim (flow/.lock.claim or flow/.lock.d without flow/.lock, mtime <= TTL): STOP.
+    local me myhost lock_active=0 lock_age=0
     me="$(flow_lock_owner)"
-    if _read_lock && [ -n "$LOCK_OWNER" ] && [ "$LOCK_OWNER" != "$me" ] && flow_owner_strong "$me" && flow_owner_strong "$LOCK_OWNER"; then
+    myhost="$(uname -n 2>/dev/null || echo host)"
+    if _read_lock && [ -n "$LOCK_OWNER" ]; then
       lock_age=$(( $(_now) - LOCK_TS ))
       [ "$lock_age" -lt 0 ] && lock_age=0
       if [ "$lock_age" -lt "$FLOW_LOCK_TTL" ]; then
+        if [ "$LOCK_HOST" = "$myhost" ] && [ -n "$LOCK_PID" ]; then
+          if [ "$LOCK_PID" != "$$" ] && _vi_pid_alive "$LOCK_PID"; then
+            if ! { flow_owner_strong "$me" && [ "$LOCK_OWNER" = "$me" ]; }; then
+              lock_active=1
+            fi
+          fi
+        else
+          if flow_owner_strong "$LOCK_OWNER" && [ "$LOCK_OWNER" != "$me" ]; then
+            lock_active=1
+          fi
+        fi
+      fi
+    elif [ -f "$LOCK_CLAIM" ] || [ -d "$LOCK_DIR" ]; then
+      local ttl_min claim_target
+      ttl_min=$(( (FLOW_LOCK_TTL + 59) / 60 ))
+      claim_target="$LOCK_DIR"
+      [ -d "$claim_target" ] || claim_target="$LOCK_CLAIM"
+      if ! find "$claim_target" -maxdepth 0 -mmin +"$ttl_min" 2>/dev/null | grep -q .; then
         lock_active=1
+        LOCK_OWNER="mid-claim"
+        LOCK_CMD="claiming"
+        lock_age=0
       fi
     fi
 

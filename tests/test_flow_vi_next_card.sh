@@ -28,7 +28,16 @@ no()  { if printf '%s' "$1" | grep -q -- "$2"; then echo "  FAIL [$3] (unexpecte
 count_lines() { printf '%s\n' "$1" | grep -c -- "$2" || true; }
 
 SB=""
-clean() { [ -n "$SB" ] && [ -d "$SB" ] && rm -rf "$SB"; unset FLOW_PROJECT_ROOT FLOW_SESSION_ID; }
+live_bg_pid=""
+clean() {
+  if [ -n "${live_bg_pid:-}" ]; then
+    kill "$live_bg_pid" 2>/dev/null || true
+    wait "$live_bg_pid" 2>/dev/null || true
+    live_bg_pid=""
+  fi
+  [ -n "$SB" ] && [ -d "$SB" ] && rm -rf "$SB"
+  unset FLOW_PROJECT_ROOT FLOW_SESSION_ID
+}
 trap clean EXIT
 
 newsb() {
@@ -423,10 +432,108 @@ rm -f "$SB/flow/.lock"
 
 # Weak headless ppid:* lock (non-TTY without session id) must NOT falsely trigger foreign lock STOP
 printf '%s|ppid:host:12345|12345|host|auto\n' "$(date +%s)" > "$SB/flow/.lock"
-out_weak_lock="$(env -u FLOW_SESSION_ID -u CLAUDE_SESSION_ID -u CODEX_THREAD_ID -u TERM_SESSION_ID -u WT_SESSION bash "$RUN" resume --vi < /dev/null 2>&1)"; rc_weak_lock=$?
+out_weak_lock="$(env -u FLOW_SESSION_ID -u CLAUDE_CODE_SESSION_ID -u CODEX_SESSION_ID -u CODEX_THREAD_ID -u AGY_SESSION_ID -u ANTIGRAVITY_SESSION_ID bash "$RUN" resume --vi < /dev/null 2>&1)"; rc_weak_lock=$?
 ck 0 "$rc_weak_lock" "resume --vi under headless non-TTY with weak ppid:* lock exits 0"
 no "$out_weak_lock" "DỪNG (STOP)" "weak headless ppid:* lock never falsely triggers foreign-lock STOP"
 rm -f "$SB/flow/.lock"
+
+# Non-English localized tty string (e.g. LANG=vi_VN "không phải một tty") is never treated as a strong TTY owner
+myhost_vi="$(uname -n 2>/dev/null || echo host)"
+printf '%s|tty:không phải một tty|999999|otherhost|next\n' "$(date +%s)" > "$SB/flow/.lock"
+out_loc_tty="$(FLOW_SESSION_ID=COLD_B bash "$RUN" resume --vi 2>&1)"; rc_loc_tty=$?
+ck 0 "$rc_loc_tty" "resume --vi with localized non-path tty:* lock exits 0"
+no "$out_loc_tty" "DỪNG (STOP)" "localized non-path tty:* lock never falsely triggers foreign-lock STOP"
+rm -f "$SB/flow/.lock"
+
+# Portable headless non-TTY under LANG=vi_VN.UTF-8 (</dev/null guarantees !isatty(0) across Linux/macOS/Windows)
+# Run in an isolated sandbox so mutating `next` never diverges shared $SB across OSes.
+SB_SAVED="$SB"
+SB="$(mktemp -d)"
+export FLOW_PROJECT_ROOT="$SB"
+clean_stage 00-idea
+env -u FLOW_SESSION_ID -u CLAUDE_CODE_SESSION_ID -u CODEX_SESSION_ID -u CODEX_THREAD_ID -u AGY_SESSION_ID -u ANTIGRAVITY_SESSION_ID -u LC_ALL -u LC_MESSAGES -u LANGUAGE LANG=vi_VN.UTF-8 bash "$RUN" next </dev/null >/dev/null 2>&1; rc_loc_next=$?
+ck 0 "$rc_loc_next" "headless non-TTY next under LANG=vi_VN.UTF-8 exits 0"
+test -f "$SB/flow/.lock"; ck 0 "$?" "headless non-TTY next under LANG=vi_VN.UTF-8 creates flow/.lock"
+loc_lock_line="$(cat "$SB/flow/.lock" 2>/dev/null || true)"
+has "$loc_lock_line" "|ppid:" "headless non-TTY command under LANG=vi_VN records ppid:* owner, not localized tty text"
+no "$loc_lock_line" "|tty:" "headless non-TTY command under LANG=vi_VN never records fake tty:* owner"
+out_after_loc="$(FLOW_SESSION_ID=COLD_B bash "$RUN" resume --vi 2>&1)"; rc_after_loc=$?
+ck 0 "$rc_after_loc" "resume --vi after exited headless LANG=vi_VN command exits 0"
+no "$out_after_loc" "DỪNG (STOP)" "exited headless LANG=vi_VN command does not trigger foreign-lock STOP"
+rm -rf "$SB"
+SB="$SB_SAVED"
+export FLOW_PROJECT_ROOT="$SB"
+
+# Same-host dead-PID strong lock (e.g. prior session or ephemeral PTY exited) does NOT block cold takeover
+printf '%s|sid:PRIOR_EXITED|999999|%s|next\n' "$(date +%s)" "$myhost_vi" > "$SB/flow/.lock"
+out_dead_sid="$(FLOW_SESSION_ID=COLD_B bash "$RUN" resume --vi 2>&1)"; rc_dead_sid=$?
+ck 0 "$rc_dead_sid" "same-host dead-PID strong sid:* lock exits 0"
+no "$out_dead_sid" "DỪNG (STOP)" "same-host dead-PID sid:* residual lock does not falsely trigger STOP"
+printf '%s|tty:/dev/pts/999|999999|%s|card\n' "$(date +%s)" "$myhost_vi" > "$SB/flow/.lock"
+out_dead_tty="$(FLOW_SESSION_ID=COLD_B bash "$RUN" resume --vi 2>&1)"; rc_dead_tty=$?
+ck 0 "$rc_dead_tty" "same-host dead-PID strong tty:/* lock exits 0"
+no "$out_dead_tty" "DỪNG (STOP)" "same-host dead-PID tty:/* residual lock does not falsely trigger STOP"
+rm -f "$SB/flow/.lock"
+
+# Same-host genuinely held LIVE locks (strong foreign owner + live background ppid:* job) DO trigger STOP,
+# including when resume --vi itself runs headless under LC_ALL=C without session vars, and clear once PID exits
+sleep 60 </dev/null >/dev/null 2>&1 &
+live_bg_pid=$!
+printf '%s|sid:LIVE_HOLDER|%s|%s|next\n' "$(date +%s)" "$live_bg_pid" "$myhost_vi" > "$SB/flow/.lock"
+out_hl_live="$(LC_ALL=C env -u FLOW_SESSION_ID -u CLAUDE_CODE_SESSION_ID -u CODEX_SESSION_ID -u CODEX_THREAD_ID -u AGY_SESSION_ID -u ANTIGRAVITY_SESSION_ID bash "$RUN" resume --vi </dev/null 2>&1)"; rc_hl_live=$?
+ck 0 "$rc_hl_live" "headless LC_ALL=C resume --vi against live strong lock exits 0"
+has "$out_hl_live" "DỪNG (STOP)" "headless LC_ALL=C resume --vi still emits STOP when strong foreign lock is genuinely held"
+
+printf '%s|ppid:%s:%s|%s|%s|attest\n' "$(date +%s)" "$myhost_vi" "$live_bg_pid" "$live_bg_pid" "$myhost_vi" > "$SB/flow/.lock"
+out_bg_live="$(FLOW_SESSION_ID=COLD_B bash "$RUN" resume --vi 2>&1)"; rc_bg_live=$?
+ck 0 "$rc_bg_live" "resume --vi against live background ppid:* PID exits 0"
+has "$out_bg_live" "DỪNG (STOP)" "live background ppid:* process actively holding flow/.lock triggers STOP"
+kill "$live_bg_pid" 2>/dev/null || true
+wait "$live_bg_pid" 2>/dev/null || true
+live_bg_pid=""
+out_bg_dead="$(FLOW_SESSION_ID=COLD_B bash "$RUN" resume --vi 2>&1)"; rc_bg_dead=$?
+ck 0 "$rc_bg_dead" "resume --vi after background PID exits still exits 0"
+no "$out_bg_dead" "DỪNG (STOP)" "once background PID exits, identical flow/.lock file no longer triggers STOP"
+rm -f "$SB/flow/.lock"
+
+# Fresh mid-claim lock (flow/.lock.claim + flow/.lock.d present before flow/.lock is written) triggers STOP;
+# stale crashed mid-claim (> FLOW_LOCK_TTL) does NOT trigger STOP
+: > "$SB/flow/.lock.claim"
+mkdir -p "$SB/flow/.lock.d"
+out_midclaim="$(FLOW_SESSION_ID=COLD_B bash "$RUN" resume --vi 2>&1)"; rc_midclaim=$?
+ck 0 "$rc_midclaim" "resume --vi during active mid-claim exits 0"
+has "$out_midclaim" "DỪNG (STOP)" "active mid-claim flow/.lock.claim/.lock.d triggers STOP"
+touch -t "$(date -d '30 minutes ago' '+%Y%m%d%H%M.%S' 2>/dev/null || date -v-30M '+%Y%m%d%H%M.%S' 2>/dev/null || echo '197001010001.00')" "$SB/flow/.lock.d" 2>/dev/null || true
+out_staleclaim="$(FLOW_LOCK_TTL=1 FLOW_SESSION_ID=COLD_B bash "$RUN" resume --vi 2>&1)"; rc_staleclaim=$?
+ck 0 "$rc_staleclaim" "resume --vi with stale crashed mid-claim exits 0"
+no "$out_staleclaim" "DỪNG (STOP)" "stale crashed mid-claim (> TTL) does not trigger STOP"
+rm -f "$SB/flow/.lock.claim"
+rm -rf "$SB/flow/.lock.d"
+out_postclaim="$(FLOW_SESSION_ID=COLD_B bash "$RUN" resume --vi 2>&1)"
+no "$out_postclaim" "DỪNG (STOP)" "clearing mid-claim files restores normal card"
+
+# Transient flow/.lock* and cards/.inflight must not leak into Web đã đổi before git info/exclude runs
+SB_SAVED="$SB"
+SB="$(mktemp -d)"
+export FLOW_PROJECT_ROOT="$SB"
+clean_stage 00-idea
+git -C "$SB" init -q
+git -C "$SB" config user.email "test@example.com"
+git -C "$SB" config user.name "Tester"
+git -C "$SB" add flow/00-idea.md
+git -C "$SB" commit -q -m "seed clean stage"
+mkdir -p "$SB/cards"
+printf '%s|ppid:host:12345|12345|host|auto\n' "$(date +%s)" > "$SB/flow/.lock"
+: > "$SB/flow/.lock.claim"
+printf 'C-001 12345\n' > "$SB/cards/.inflight"
+out_lock_web="$(FLOW_SESSION_ID=COLD_B bash "$RUN" resume --vi 2>&1)"; rc_lock_web=$?
+ck 0 "$rc_lock_web" "resume --vi on git repo with untracked lock/inflight exits 0"
+has "$out_lock_web" "Web đã đổi:" "renders Web đã đổi line on git repo with untracked lock/inflight"
+no "$out_lock_web" "Web đã đổi: .*flow/\.lock" "Web đã đổi excludes untracked flow/.lock*"
+no "$out_lock_web" "Web đã đổi: .*cards/\.inflight" "Web đã đổi excludes untracked cards/.inflight"
+rm -rf "$SB"
+SB="$SB_SAVED"
+export FLOW_PROJECT_ROOT="$SB"
 
 # Incompatible flag combinations fail closed with exit 2
 bash "$RUN" status --json --vi >/dev/null 2>&1; ck 2 "$?" "status --json --vi exits 2"

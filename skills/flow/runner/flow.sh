@@ -949,8 +949,8 @@ _session_env_id() {
 _session_id() {
   local s; s="$(_session_env_id)"
   if [ -n "$s" ]; then printf '%s' "$s"; return; fi
-  local t; t="$(tty 2>/dev/null || true)"
-  if [ -n "$t" ] && [ "$t" != "not a tty" ]; then printf '%s' "$t"; return; fi
+  local t=""
+  if t="$(LC_ALL=C tty 2>/dev/null)" && [ "${t#/}" != "$t" ]; then printf '%s' "$t"; return; fi
   printf 'ppid:%s:%s' "$(uname -n 2>/dev/null || echo host)" "${PPID:-0}"
 }
 
@@ -959,11 +959,11 @@ _session_id() {
 flow_lock_owner() {
   local s; s="$(_session_env_id)"
   if [ -n "$s" ]; then printf 'sid:%s' "$s"; return; fi
-  local t; t="$(tty 2>/dev/null || true)"
-  if [ -n "$t" ] && [ "$t" != "not a tty" ]; then printf 'tty:%s' "$t"; return; fi
+  local t=""
+  if t="$(LC_ALL=C tty 2>/dev/null)" && [ "${t#/}" != "$t" ]; then printf 'tty:%s' "$t"; return; fi
   printf 'ppid:%s:%s' "$(uname -n 2>/dev/null || echo host)" "${PPID:-0}"
 }
-flow_owner_strong() { case "$1" in sid:*|tty:*) return 0 ;; *) return 1 ;; esac; }
+flow_owner_strong() { case "$1" in sid:*|tty:/*) return 0 ;; *) return 1 ;; esac; }
 
 # Parse current lock -> LOCK_TS LOCK_OWNER LOCK_PID LOCK_HOST LOCK_CMD. 0 = a lock exists.
 _read_lock() {
