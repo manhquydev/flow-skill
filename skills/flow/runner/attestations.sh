@@ -127,8 +127,13 @@ _att_oid_re() {
   esac
 }
 
-_att_full_commit() { # $1 rev -> full oid or empty
-  _att_git rev-parse --verify "${1}^{commit}" 2>/dev/null | tr -d '\r\n'
+_att_full_commit() { # $1 rev -> full oid (exit 0) or non-zero on error
+  local rev="${1:-}" out
+  case "$rev" in ''|-*) return 1 ;; esac
+  out="$(_att_git rev-parse --verify "${rev}^{commit}" 2>/dev/null)" || return 1
+  out="$(printf '%s' "$out" | tr -d '\r\n')"
+  [ -n "$out" ] || return 1
+  printf '%s' "$out"
 }
 
 _att_is_ancestor() { # $1 possible-ancestor $2 descendant
@@ -388,8 +393,8 @@ _card_risk_validate() {
   if ! printf '%s' "$oid" | grep -Eq "$(_att_oid_re)"; then echo "halt:ack-oid"; return 1; fi
   if ! _att_git_ok; then echo "halt:no-git"; return 1; fi
   if ! _att_git cat-file -e "${oid}^{commit}" 2>/dev/null; then echo "halt:ack-missing-commit"; return 1; fi
-  local head; head="$(_att_full_commit HEAD)"
-  if ! _att_is_ancestor "$oid" "$head"; then echo "halt:ack-not-ancestor"; return 1; fi
+  local head; head="$(_att_full_commit HEAD 2>/dev/null || true)"
+  if [ -z "$head" ] || ! _att_is_ancestor "$oid" "$head"; then echo "halt:ack-not-ancestor"; return 1; fi
   local id; id="$(basename "$file" .md)"
   local prefix debt_blob line_no line author_mail exec_mail
   prefix="$(_att_git rev-parse --show-prefix 2>/dev/null || true)"
@@ -467,35 +472,57 @@ _att_parse_kv_file() { # $1 path — sets _ATT_KV_<key> via eval-safe names only
 _att_owner_fingerprint() { # $1 owner path relative, $2 revision
   local rel="$1" rev="$2" cmd_path oracle_path mode blob o_mode o_blob body fmt oid owner_blob owner_mode
   cmd_path="${_ATT_KV_command#repo:}"
-  owner_blob="$(_att_git rev-parse "${rev}:${rel}" 2>/dev/null | tr -d '\r\n')" || return 1
-  owner_mode="$(_att_git ls-tree "$rev" -- "$rel" 2>/dev/null | awk '{print $1}' | head -1)"
-  blob="$(_att_git rev-parse "${rev}:${cmd_path}" 2>/dev/null | tr -d '\r\n')" || return 1
-  mode="$(_att_git ls-tree "$rev" -- "$cmd_path" 2>/dev/null | awk '{print $1}' | head -1)"
+  owner_blob="$(_att_blob_at_rev "$rev" "$rel")" || return 1
+  owner_mode="$(_att_path_mode_at_rev "$rev" "$rel")" || return 1
+  blob="$(_att_blob_at_rev "$rev" "$cmd_path")" || return 1
+  mode="$(_att_path_mode_at_rev "$rev" "$cmd_path")" || return 1
   body="owner=${rel}:${owner_mode}:${owner_blob}"$'\n'"cmd=${cmd_path}:${mode}:${blob}"$'\n'
   if [ "${_ATT_KV_revision_oracle}" != "none" ] && [ -n "${_ATT_KV_revision_oracle}" ]; then
     oracle_path="${_ATT_KV_revision_oracle#repo:}"
-    o_blob="$(_att_git rev-parse "${rev}:${oracle_path}" 2>/dev/null | tr -d '\r\n')" || return 1
-    o_mode="$(_att_git ls-tree "$rev" -- "$oracle_path" 2>/dev/null | awk '{print $1}' | head -1)"
+    o_blob="$(_att_blob_at_rev "$rev" "$oracle_path")" || return 1
+    o_mode="$(_att_path_mode_at_rev "$rev" "$oracle_path")" || return 1
     body="${body}oracle=${oracle_path}:${o_mode}:${o_blob}"$'\n'
   fi
   body="${body}target=${_ATT_KV_target_id}"$'\n'"kind=${_ATT_KV_kind}"$'\n'
   fmt="$(_att_object_format)"
-  oid="$(printf '%s' "$body" | _att_git hash-object --stdin 2>/dev/null | tr -d '\r\n')"
+  oid="$(printf '%s' "$body" | _att_git hash-object --stdin 2>/dev/null)" || return 1
+  oid="$(printf '%s' "$oid" | tr -d '\r\n')"
+  [ -n "$oid" ] || return 1
   printf 'git-%s:%s' "$fmt" "$oid"
 }
 
 # ---------- committed-blob execution ----------
-_att_path_mode_at_rev() { _att_git ls-tree "$1" -- "$2" 2>/dev/null | awk '{print $1}' | head -1; }
-_att_blob_at_rev() { _att_git rev-parse "${1}:${2}" 2>/dev/null | tr -d '\r\n'; }
+_att_path_mode_at_rev() {
+  local rev="${1:-}" rel="${2:-}" out mode
+  case "$rev" in ''|-*) return 1 ;; esac
+  [ -n "$rel" ] || return 1
+  out="$(_att_git ls-tree "$rev" -- "$rel" 2>/dev/null)" || return 1
+  mode="$(printf '%s\n' "$out" | awk '{print $1; exit}')"
+  [ -n "$mode" ] || return 1
+  printf '%s' "$mode"
+}
+_att_blob_at_rev() {
+  local rev="${1:-}" rel="${2:-}" out
+  case "$rev" in ''|-*) return 1 ;; esac
+  [ -n "$rel" ] || return 1
+  out="$(_att_git rev-parse --verify "${rev}:${rel}" 2>/dev/null)" || return 1
+  out="$(printf '%s' "$out" | tr -d '\r\n')"
+  [ -n "$out" ] || return 1
+  printf '%s' "$out"
+}
 _att_blob_on_disk() {
-  local f="$ROOT/$1"
-  [ -f "$f" ] || return 1
-  [ ! -L "$f" ] || return 1
-  _att_git hash-object -- "$1" 2>/dev/null | tr -d '\r\n'
+  local rel="${1:-}" f out
+  [ -n "$rel" ] || return 1
+  f="$ROOT/$rel"
+  [ -f "$f" ] && [ ! -L "$f" ] || return 1
+  out="$(_att_git hash-object -- "$rel" 2>/dev/null)" || return 1
+  out="$(printf '%s' "$out" | tr -d '\r\n')"
+  [ -n "$out" ] || return 1
+  printf '%s' "$out"
 }
 _att_assert_committed_regular() {
   local rev="$1" rel="$2" mode blob disk
-  mode="$(_att_path_mode_at_rev "$rev" "$rel")"
+  mode="$(_att_path_mode_at_rev "$rev" "$rel")" || return 1
   case "$mode" in 100644|100755) : ;; *) return 1 ;; esac
   blob="$(_att_blob_at_rev "$rev" "$rel")" || return 1
   [ -n "$blob" ] || return 1
@@ -506,9 +533,10 @@ _att_assert_committed_regular() {
 }
 _att_materialize_blob_exec() {
   local rev="$1" rel="$2" mode blob tmp
-  mode="$(_att_path_mode_at_rev "$rev" "$rel")"
+  mode="$(_att_path_mode_at_rev "$rev" "$rel")" || return 1
   case "$mode" in 100644|100755) : ;; *) return 1 ;; esac
   blob="$(_att_blob_at_rev "$rev" "$rel")" || return 1
+  [ -n "$blob" ] || return 1
   tmp="$(mktemp 2>/dev/null || echo "${TMPDIR:-/tmp}/.att-exec.$$.$RANDOM")"
   if ! _att_git cat-file blob "$blob" >"$tmp" 2>/dev/null; then
     rm -f "$tmp"; return 1
@@ -550,38 +578,50 @@ _att_card_contract_projection() { # $1 card file
 }
 
 _att_stage_fingerprint() { # $1 stage $2 revision -> fp (also sets _ATT_LAST_FP)
-  local stage="$1" rev="$2" path blob fmt
+  local stage="${1:-}" rev="${2:-}" path blob fmt
+  case "$rev" in ''|-*) return 1 ;; esac
   path="flow/${stage}.md"
-  blob="$(_att_git rev-parse "${rev}:${path}" 2>/dev/null | tr -d '\r\n')" || return 1
+  blob="$(_att_blob_at_rev "$rev" "$path")" || return 1
   fmt="$(_att_object_format)"
   _ATT_LAST_FP="$(printf 'git-%s:%s' "$fmt" "$blob")"
   printf '%s' "$_ATT_LAST_FP"
 }
 
 _att_card_semantic_fingerprint() { # $1 card file $2 base $3 head -> prints fp; sets _ATT_SUBJ_*
-  local file="$1" base="$2" head="$3" id proj tree body fmt oid path_manifest
+  local file="$1" base="$2" head="$3" id proj tree body fmt oid diff_out p ls_out mode_oid raw_manifest="" path_manifest=""
   id="$(basename "$file" .md)"
   base="$(_att_full_commit "$base")" || return 1
   head="$(_att_full_commit "$head")" || return 1
-  tree="$(_att_git rev-parse "${head}^{tree}" 2>/dev/null | tr -d '\r\n')" || return 1
+  tree="$(_att_git rev-parse --verify "${head}^{tree}" 2>/dev/null)" || return 1
+  tree="$(printf '%s' "$tree" | tr -d '\r\n')"
+  [ -n "$tree" ] || return 1
   proj="$(_att_card_contract_projection "$file")"
   # changed paths base..head excluding card path.
-  # Bash 3.2 + set -u: avoid `read st p rest` (unbound rest) and case R*|C* inside
-  # command substitution (macOS /bin/bash syntax error). Use name-only only.
-  path_manifest="$(
-    _att_git diff-tree -r --name-only "$base" "$head" 2>/dev/null \
-      | while IFS= read -r p || [ -n "$p" ]; do
-          p="$(printf '%s' "$p" | tr -d '\r')"
-          [ -z "$p" ] && continue
-          [ "$p" = "cards/${id}.md" ] && continue
-          mode_oid="$(_att_git ls-tree "$head" -- "$p" 2>/dev/null | awk '{print $1" "$3}')"
-          [ -n "$mode_oid" ] || continue
-          printf '%s %s\n' "$p" "$mode_oid"
-        done | sort
-  )"
+  # Capture diff-tree and ls-tree directly (never in a pipeline) so Git read
+  # failures fail closed instead of producing a silent empty manifest.
+  diff_out="$(_att_git diff-tree -r --name-only "$base" "$head" 2>/dev/null)" || return 1
+  if [ -n "$diff_out" ]; then
+    while IFS= read -r p || [ -n "$p" ]; do
+      p="$(printf '%s' "$p" | tr -d '\r')"
+      [ -z "$p" ] && continue
+      [ "$p" = "cards/${id}.md" ] && continue
+      ls_out="$(_att_git ls-tree "$head" -- "$p" 2>/dev/null)" || return 1
+      [ -n "$ls_out" ] || continue
+      mode_oid="$(printf '%s\n' "$ls_out" | awk '{if (NF >= 3) print $1" "$3; exit}')"
+      [ -n "$mode_oid" ] || return 1
+      raw_manifest="${raw_manifest}${p} ${mode_oid}"$'\n'
+    done <<EOF
+$diff_out
+EOF
+  fi
+  if [ -n "$raw_manifest" ]; then
+    path_manifest="$(printf '%s' "$raw_manifest" | sort)"
+  fi
   body="base=${base}"$'\n'"head=${head}"$'\n'"tree=${tree}"$'\n'"proj<<"$'\n'"${proj}"$'\n'">>"$'\n'"paths<<"$'\n'"${path_manifest}"$'\n'">>"$'\n'
   fmt="$(_att_object_format)"
-  oid="$(printf '%s' "$body" | _att_git hash-object --stdin 2>/dev/null | tr -d '\r\n')"
+  oid="$(printf '%s' "$body" | _att_git hash-object --stdin 2>/dev/null)" || return 1
+  oid="$(printf '%s' "$oid" | tr -d '\r\n')"
+  [ -n "$oid" ] || return 1
   _ATT_SUBJ_BASE="$base"
   _ATT_SUBJ_REV="$head"
   _ATT_SUBJ_TREE="$tree"
@@ -1436,8 +1476,10 @@ _att_result_code_str() {
 _att_hash_text() {
   local fmt oid
   fmt="$(_att_object_format)"
-  oid="$(printf '%s' "$1" | _att_git hash-object --stdin 2>/dev/null | tr -d '\r\n')"
-  printf 'git-%s:%s' "$fmt" "${oid:-0}"
+  oid="$(printf '%s' "$1" | _att_git hash-object --stdin 2>/dev/null)" || return 1
+  oid="$(printf '%s' "$oid" | tr -d '\r\n')"
+  [ -n "$oid" ] || return 1
+  printf 'git-%s:%s' "$fmt" "$oid"
 }
 
 # ---------- receipt currentness ----------
@@ -1490,7 +1532,7 @@ _att_receipt_status() { # $1 path -> current|missing|stale|invalid|red|blocked-a
     semantic_gate:card)
       local file; file="$(_att_receipt_card_file "$_ATT_R_subject_id" "$expected_kind")"
       [ -f "$file" ] || { echo "stale"; return 1; }
-      local head; head="$(_att_full_commit HEAD)"
+      local head; head="$(_att_full_commit HEAD 2>/dev/null || true)"
       [ -n "$head" ] && [ -n "$_ATT_R_subject_revision" ] && [ -n "$_ATT_R_subject_base" ] || { echo "stale"; return 1; }
       # Same revision: recompute fingerprint against base..rev (must match receipt).
       if [ "$head" = "$_ATT_R_subject_revision" ]; then
@@ -1521,17 +1563,17 @@ _att_receipt_status() { # $1 path -> current|missing|stale|invalid|red|blocked-a
     live_verify:card)
       [ "$_ATT_R_verdict" = "pass" ] || { echo "red"; return 1; }
       local head file proj cur_fp ofp_now owner_rel
-      head="$(_att_full_commit HEAD)"
+      head="$(_att_full_commit HEAD 2>/dev/null || true)"
       file="$(_att_receipt_card_file "$_ATT_R_subject_id" "$expected_kind")"
       [ -f "$file" ] || { echo "stale"; return 1; }
-      [ -n "$_ATT_R_subject_revision" ] || { echo "stale"; return 1; }
+      [ -n "$head" ] && [ -n "$_ATT_R_subject_revision" ] || { echo "stale"; return 1; }
       [ "$_ATT_R_subject_revision" = "$head" ] || { echo "stale"; return 1; }
       case "${_ATT_R_owner_ref:-}" in repo:*) owner_rel="${_ATT_R_owner_ref#repo:}" ;; *) echo "stale"; return 1 ;; esac
       if ! _att_load_owner_at_rev "$head" "$owner_rel"; then echo "stale"; return 1; fi
       ofp_now="$(_att_owner_fingerprint "$owner_rel" "$head")" || { echo "stale"; return 1; }
       [ "$ofp_now" = "${_ATT_R_owner_fingerprint}" ] || { echo "stale"; return 1; }
       proj="$(awk '/^## Verify/{p=1} /^## Done-evidence/{p=1} /^## Evidence/{p=0} /^## /{if($0!~/^## (Verify|Done-evidence)/)p=0} p{print}' "$file" | tr -d '\r')"
-      cur_fp="$(_att_hash_text "live|${head}|${_ATT_R_target_id}|${ofp_now}|${proj}")"
+      cur_fp="$(_att_hash_text "live|${head}|${_ATT_R_target_id}|${ofp_now}|${proj}")" || { echo "stale"; return 1; }
       [ "$cur_fp" = "$_ATT_R_subject_fingerprint" ] || { echo "stale"; return 1; }
       if ! _att_require_clean_for_consume; then echo "stale"; return 1; fi
       ;;
@@ -1558,11 +1600,13 @@ _att_card_paths_survive() { # base rev head cardid
     case "$p" in "cards/${id}.md") continue ;; esac
     ls_rev="$(_att_git ls-tree "$rev" -- "$p" 2>/dev/null)" || return 1
     ls_head="$(_att_git ls-tree "$head" -- "$p" 2>/dev/null)" || return 1
-    mode_rev=""; oid_rev=""
-    if [ -n "$ls_rev" ]; then
-      mode_rev="$(printf '%s\n' "$ls_rev" | awk '{print $1}')"
-      oid_rev="$(printf '%s\n' "$ls_rev" | awk '{print $3}')"
+    if [ -z "$ls_rev" ]; then
+      # Path was deleted in base..rev; survive only while it remains absent at head.
+      [ -z "$ls_head" ] || return 1
+      continue
     fi
+    mode_rev="$(printf '%s\n' "$ls_rev" | awk '{print $1}')"
+    oid_rev="$(printf '%s\n' "$ls_rev" | awk '{print $3}')"
     mode_head=""; oid_head=""
     if [ -n "$ls_head" ]; then
       mode_head="$(printf '%s\n' "$ls_head" | awk '{print $1}')"
@@ -1874,47 +1918,51 @@ _att_mint_live() {
   cmd_rel="${_ATT_KV_command#repo:}"; oracle_rel="${_ATT_KV_revision_oracle#repo:}"
   ofp="$(_att_owner_fingerprint "$owner_rel" "$full")" || { echo "FAIL: owner fp"; return 1; }
   local o_blob o_mode o_fp cmd_blob cmd_mode
-  o_blob="$(_att_blob_at_rev "$full" "$oracle_rel")"
-  o_mode="$(_att_path_mode_at_rev "$full" "$oracle_rel")"
-  o_fp="$(_att_hash_text "oracle:${oracle_rel}:${o_mode}:${o_blob}")"
-  cmd_blob="$(_att_blob_at_rev "$full" "$cmd_rel")"
-  cmd_mode="$(_att_path_mode_at_rev "$full" "$cmd_rel")"
-  cfp="$(_att_hash_text "argv:${cmd_rel}:${cmd_mode}:${cmd_blob}|${id}|${full}|${target}")"
+  o_blob="$(_att_blob_at_rev "$full" "$oracle_rel")" || { echo "FAIL: oracle blob"; return 1; }
+  o_mode="$(_att_path_mode_at_rev "$full" "$oracle_rel")" || { echo "FAIL: oracle mode"; return 1; }
+  o_fp="$(_att_hash_text "oracle:${oracle_rel}:${o_mode}:${o_blob}")" || { echo "FAIL: oracle fp"; return 1; }
+  cmd_blob="$(_att_blob_at_rev "$full" "$cmd_rel")" || { echo "FAIL: command blob"; return 1; }
+  cmd_mode="$(_att_path_mode_at_rev "$full" "$cmd_rel")" || { echo "FAIL: command mode"; return 1; }
+  cfp="$(_att_hash_text "argv:${cmd_rel}:${cmd_mode}:${cmd_blob}|${id}|${full}|${target}")" || { echo "FAIL: command fp"; return 1; }
   local proj fp
   proj="$(awk '/^## Verify/{p=1} /^## Done-evidence/{p=1} /^## Evidence/{p=0} /^## /{if($0!~/^## (Verify|Done-evidence)/)p=0} p{print}' "$file" | tr -d '\r')"
-  fp="$(_att_hash_text "live|${full}|${target}|${ofp}|${proj}")"
+  fp="$(_att_hash_text "live|${full}|${target}|${ofp}|${proj}")" || { echo "FAIL: live fp"; return 1; }
   lname="$(_att_subject_lock_name live_verify "$id")"
   _att_lock_acquire "$lname" || return 1
+  local oracle_exec cmd_exec oracle_oid verdict=fail rcode
+  oracle_exec="$(_att_materialize_blob_exec "$full" "$oracle_rel")" || {
+    _att_lock_release "$lname"; echo "FAIL: materialize oracle"; return 1
+  }
+  cmd_exec="$(_att_materialize_blob_exec "$full" "$cmd_rel")" || {
+    rm -f "$oracle_exec" 2>/dev/null || true
+    _att_lock_release "$lname"; echo "FAIL: materialize command"; return 1
+  }
   ap="$(_att_attempt_path "$id")"
   mkdir -p "$(dirname "$ap")" 2>/dev/null || true
   printf 'pid=%s\nstart=%s\nhost=%s\n' "$$" "$(_att_now_s)" "$(uname -n 2>/dev/null || echo host)" > "$ap"
-  local oracle_exec cmd_exec oracle_oid verdict=fail rcode
-  oracle_exec="$(_att_materialize_blob_exec "$full" "$oracle_rel")" || {
-    rm -f "$ap"; _att_lock_release "$lname"; echo "FAIL: materialize oracle"; return 1
-  }
   _att_run_supervised "$oracle_exec" --subject-id "$id" --subject-revision "$full" --target-id "$target"
   rm -f "$oracle_exec" 2>/dev/null || true
   rcode="$(_att_result_code_str)"
   if [ "$_ATT_RUN_RC" = "exit" ] && [ "$_ATT_RUN_CODE" -eq 0 ]; then
     oracle_oid="$(printf '%s' "$_ATT_RUN_OUT" | tr -d '\r\n[:space:]')"
     if [ "$oracle_oid" = "$full" ]; then
-      cmd_exec="$(_att_materialize_blob_exec "$full" "$cmd_rel")" || true
-      if [ -n "${cmd_exec:-}" ]; then
-        _att_run_supervised "$cmd_exec" --subject-id "$id" --subject-revision "$full" --subject-fingerprint "$fp"
-        rm -f "$cmd_exec" 2>/dev/null || true
-        rcode="$(_att_result_code_str)"
-        if [ "$_ATT_RUN_RC" = "exit" ] && [ "$_ATT_RUN_CODE" -eq 0 ]; then
-          verdict=pass
-        fi
-      else
-        rcode="spawn-error"
+      _att_run_supervised "$cmd_exec" --subject-id "$id" --subject-revision "$full" --subject-fingerprint "$fp"
+      rcode="$(_att_result_code_str)"
+      if [ "$_ATT_RUN_RC" = "exit" ] && [ "$_ATT_RUN_CODE" -eq 0 ]; then
+        verdict=pass
       fi
     else
       rcode="exit:1"
     fi
   fi
+  rm -f "$cmd_exec" 2>/dev/null || true
   local rfp
-  rfp="$(_att_hash_text "result|${rcode}|${_ATT_RUN_MS}|${cfp}")"
+  rfp="$(_att_hash_text "result|${rcode}|${_ATT_RUN_MS}|${cfp}")" || {
+    rm -f "$ap" 2>/dev/null || true
+    _att_lock_release "$lname"
+    echo "FAIL: result fp"
+    return 1
+  }
   _ATT_W_kind=live_verify; _ATT_W_subject_type=card; _ATT_W_subject_id="$id"
   _ATT_W_subject_fingerprint="$fp"; _ATT_W_verdict="$verdict"
   _ATT_W_actor="$(_att_default_actor)"; _ATT_W_engine="$(_att_default_engine)"
