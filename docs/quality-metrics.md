@@ -1,11 +1,11 @@
 # /flow — quality metrics
 
 Living record of the quality experiment: collect real numbers, improve, ensure quality.
-Updated as the skill evolves. Current: **skill v1.1.0** (2026-12-17), **npm-wrapper v1.1.0** (`npx @manhquy/flow-skill@latest` after publish).
+Updated as the skill evolves. Current: **skill v1.1.0** (2026-12-18), **npm-wrapper v1.1.0** (`npx @manhquy/flow-skill@latest` after publish).
 
 Release process for future bumps: [`docs/release-process.md`](release-process.md). Release notes: [`CHANGELOG.md`](../CHANGELOG.md).
 
-## npm-wrapper v1.1.0 + skill v1.1.0 — receipts, handoff envelope, and fail-closed attestation/timeout hardening (2026-12-17)
+## npm-wrapper v1.1.0 + skill v1.1.0 — receipts, handoff envelope, and fail-closed attestation/timeout hardening (2026-12-18)
 
 Pending publication (release target). Notes live in [`npm-wrapper/CHANGELOG.md`](../npm-wrapper/CHANGELOG.md) (1.1.0). Dist-tag **`latest`** moves to this pairing upon non-prerelease `npm@1.1.0` publish; the `npm@1.1.0` receipt is verified post-publish as release evidence, not as a prerequisite for dist-tag assignment.
 
