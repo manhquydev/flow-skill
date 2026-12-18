@@ -127,6 +127,20 @@ review and CI acceptance are complete; see the [v1 migration guide](https://gith
 1. **Entering a project mid-cycle?** Fresh session and existing `flow/` or `cards/` → run
    resume first (read-only session-story: last session, in-flight + dwell, gate state,
    one `NEXT ->` line). Skip only with live context this session.
+   - **Vietnamese fast-start & cold-resume (`--vi`, disable with `FLOW_NEXT_CARD=0`):**
+     - **Turn 1 (status/cold-resume ask without another `/flow <verb>`):** run **one**
+       read-only call (`flow.sh resume --vi` if `flow/` or `cards/` exists, else
+       `flow.sh status --vi`; 0 writes, no extra reference reads). Relay a brief Vietnamese
+       summary (`bạn`/`mình`), enforce **<= 1 question** (ask **only** 1 open scope
+       decision — never bundle a second `work vs teach` choice; **0** when decisions are
+       on disk), render **only ONE** Next-Step Card (**Web đã đổi** / **Việc tiếp theo** /
+       **Ai làm** / **Vì sao** / **Bằng chứng còn thiếu**, strictly distinguishing **chưa
+       kiểm**, **bằng chứng bản cũ**, and **kiểm tra thất bại** — green tests never replace
+       live proof), and **STOP**.
+     - **Turn 2 (explicit user confirmation):** immediately execute **only** that confirmed
+       next step within `Allowed files` / current gate boundary — **do NOT re-ask
+       confirmation** and **do NOT exceed scope** (never edit outside `Allowed files`,
+       never chain unconfirmed steps, never mark `done` without world-state proof).
 2. **Always call `flow.sh` first** and relay exit + output (`/flow`, `next`, `check`,
    `resume`, `doctor`). Lock BLOCKED → STOP. Treat `PIN v1` and inactive-`auto`
    receipt warnings as host-internal metadata (never dump `PIN v1` as user prose);

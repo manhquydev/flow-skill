@@ -9,7 +9,17 @@ ask routes through this loop before you consider typing a verb for the operator.
 ## Entry loop
 
 1. On any natural-language ask, run `flow.sh status` first (or `resume` when entering a
-   project cold mid-cycle — see SKILL.md dispatch rule 1). **Never guess state.**
+   project cold mid-cycle — see SKILL.md dispatch rule 1; for Vietnamese asks, prefer
+   read-only `status --vi` / `resume --vi` unless `FLOW_NEXT_CARD=0`: **Turn 1** makes
+   1 read-only call with 0 writes, summarizes in Vietnamese, enforces **<= 1 question
+   total** without bundling a second `work vs teach` choice, renders **only ONE** Next-Step
+   Card stating **Web đã đổi / Việc tiếp theo / Ai làm / Vì sao / Bằng chứng còn thiếu**
+   — strictly distinguishing **chưa kiểm**, **bằng chứng bản cũ**, and **kiểm tra thất bại**
+   — and STOPs; **Turn 2**, once the user explicitly confirms, immediately executes **only**
+   that confirmed step within `Allowed files` / current gate boundary without re-asking
+   confirmation, exceeding scope, chaining unconfirmed steps, or marking `done` without real
+   world-state evidence). **Never guess
+   state.**
    Default `status`/`resume` is human-readable prose. Optional `--json` is **display-only**:
    `next_verb` is not executable. Hosts MUST NOT dispatch `next`, `card`, `card-start`,
    `check`, `fix-gate`, `auto`, or `skip` from it. Concierge stays on prose (May-run);
