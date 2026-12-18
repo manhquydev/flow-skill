@@ -407,6 +407,310 @@ out="$(bash "$RUN" next 2>/dev/null)"; rc=$?
 ck_next_receipt_warn "next gate-blocked stale" 1 "stale" "$next_fail" "$rc" "$out"
 rm -rf "$SB"
 
+ck_same_bytes() { # $1 snap $2 live $3 label
+  if cmp -s "$1" "$2"; then
+    echo "  ok   [$3]"; pass=$((pass+1))
+  else
+    echo "  FAIL [$3] file bytes changed"; fail=$((fail+1))
+  fi
+}
+
+echo "M) fail-closed Git error handling, non-overwrite invariant, and positive controls"
+# M1: invalid revision/base & leading-dash option injection preserve existing valid receipts and chain.log
+setup_repo
+base_m1="$(git -C "$SB" rev-parse HEAD)"
+mkdir -p "$SB/src"; printf 'm1\n' > "$SB/src/app.py"
+git -C "$SB" add -A && git -C "$SB" commit -qm m1_code
+bash "$RUN" attest semantic --stage 05-contract --revision HEAD --owner bin/owner_semantic_stage.txt >/dev/null; ck 0 $? "M1 valid stage semantic mint"
+bash "$RUN" attest semantic --card C-001 --base "$base_m1" --revision HEAD --owner bin/owner_semantic_card.txt >/dev/null; ck 0 $? "M1 valid card semantic mint"
+bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_live.txt >/dev/null; ck 0 $? "M1 valid card live mint"
+out_vc="$(bash "$RUN" attest verify-chain 2>&1)"; ck 0 $? "M1 initial verify-chain ok"
+has "$out_vc" '^chain: OK ' "M1 initial chain OK"
+
+SNAP="$(mktemp -d)"
+rp_stage="$SB/.flow/attestations/semantic_gate/stage-05-contract.receipt"
+rp_card="$SB/.flow/attestations/semantic_gate/card-C-001.receipt"
+rp_live="$SB/.flow/attestations/live_verify/card-C-001.receipt"
+rp_chain="$SB/.flow/attestations/chain.log"
+ap_live="$SB/.flow/attestations/live_verify/card-C-001.attempt"
+cp "$rp_stage" "$SNAP/stage.receipt"
+cp "$rp_card" "$SNAP/card.receipt"
+cp "$rp_live" "$SNAP/live.receipt"
+cp "$rp_chain" "$SNAP/chain.log"
+
+out="$(bash "$RUN" attest semantic --stage 05-contract --revision bogus_nonexistent_ref --owner bin/owner_semantic_stage.txt 2>&1)"; rc=$?
+ck 2 "$rc" "M1 stage bogus revision exit 2"
+has "$out" 'FAIL: bad revision' "M1 stage bogus revision message"
+ck_same_bytes "$SNAP/stage.receipt" "$rp_stage" "M1 stage receipt unchanged on bogus rev"
+ck_same_bytes "$SNAP/chain.log" "$rp_chain" "M1 chain unchanged on stage bogus rev"
+out_st="$(bash "$RUN" attest status 05-contract 2>/dev/null)"
+has "$out_st" '^semantic_gate stage 05-contract: current$' "M1 stage still current after bogus rev"
+
+out="$(bash "$RUN" attest semantic --card C-001 --base bogus_base --revision HEAD --owner bin/owner_semantic_card.txt 2>&1)"; rc=$?
+ck 2 "$rc" "M1 card bogus base exit 2"
+has "$out" 'FAIL: bad base' "M1 card bogus base message"
+ck_same_bytes "$SNAP/card.receipt" "$rp_card" "M1 card receipt unchanged on bogus base"
+ck_same_bytes "$SNAP/chain.log" "$rp_chain" "M1 chain unchanged on card bogus base"
+out_st="$(bash "$RUN" attest status C-001 2>/dev/null)"
+has "$out_st" '^semantic_gate card C-001: current$' "M1 card still current after bogus base"
+
+out="$(bash "$RUN" attest semantic --card C-001 --base "$base_m1" --revision bogus_rev --owner bin/owner_semantic_card.txt 2>&1)"; rc=$?
+ck 2 "$rc" "M1 card bogus revision exit 2"
+has "$out" 'FAIL: bad revision' "M1 card bogus revision message"
+ck_same_bytes "$SNAP/card.receipt" "$rp_card" "M1 card receipt unchanged on bogus rev"
+ck_same_bytes "$SNAP/chain.log" "$rp_chain" "M1 chain unchanged on card bogus rev"
+
+out="$(bash "$RUN" attest semantic --card C-001 --base bogus1 --revision bogus2 --owner bin/owner_semantic_card.txt 2>&1)"; rc=$?
+ck 2 "$rc" "M1 card both bogus exit 2"
+has "$out" 'FAIL: bad base' "M1 card both bogus reports bad base"
+if printf '%s' "$out" | grep -q 'base must differ from --revision'; then
+  echo "  FAIL [M1 card both bogus emitted misleading base-must-differ message]"; fail=$((fail+1))
+else
+  echo "  ok   [M1 card both bogus avoids misleading base-must-differ message]"; pass=$((pass+1))
+fi
+ck_same_bytes "$SNAP/card.receipt" "$rp_card" "M1 card receipt unchanged on both bogus"
+ck_same_bytes "$SNAP/chain.log" "$rp_chain" "M1 chain unchanged on both bogus"
+
+out="$(bash "$RUN" attest semantic --card C-001 --base -n --revision HEAD --owner bin/owner_semantic_card.txt 2>&1)"; rc=$?
+ck 2 "$rc" "M1 card leading-dash --base -n exit 2"
+has "$out" 'FAIL: bad base' "M1 card leading-dash --base -n message"
+ck_same_bytes "$SNAP/card.receipt" "$rp_card" "M1 card receipt unchanged on --base -n"
+ck_same_bytes "$SNAP/chain.log" "$rp_chain" "M1 chain unchanged on --base -n"
+
+out="$(bash "$RUN" attest semantic --stage 05-contract --revision -n --owner bin/owner_semantic_stage.txt 2>&1)"; rc=$?
+ck 2 "$rc" "M1 stage leading-dash --revision -n exit 2"
+has "$out" 'FAIL: bad revision' "M1 stage leading-dash --revision -n message"
+ck_same_bytes "$SNAP/stage.receipt" "$rp_stage" "M1 stage receipt unchanged on --revision -n"
+ck_same_bytes "$SNAP/chain.log" "$rp_chain" "M1 chain unchanged on stage --revision -n"
+
+out="$(bash "$RUN" attest semantic --card C-001 --base "$base_m1" --revision -n --owner bin/owner_semantic_card.txt 2>&1)"; rc=$?
+ck 2 "$rc" "M1 card leading-dash --revision -n exit 2"
+has "$out" 'FAIL: bad revision' "M1 card leading-dash --revision -n message"
+ck_same_bytes "$SNAP/card.receipt" "$rp_card" "M1 card receipt unchanged on card --revision -n"
+ck_same_bytes "$SNAP/chain.log" "$rp_chain" "M1 chain unchanged on card --revision -n"
+
+out="$(bash "$RUN" attest live-verify C-001 --revision bogus_ref --owner bin/owner_live.txt 2>&1)"; rc=$?
+ck 2 "$rc" "M1 live bogus revision exit 2"
+has "$out" 'FAIL: bad revision' "M1 live bogus revision message"
+ck_same_bytes "$SNAP/live.receipt" "$rp_live" "M1 live receipt unchanged on bogus rev"
+ck_same_bytes "$SNAP/chain.log" "$rp_chain" "M1 chain unchanged on live bogus rev"
+if [ ! -e "$ap_live" ]; then
+  echo "  ok   [M1 no .attempt file created on live bogus rev]"; pass=$((pass+1))
+else
+  echo "  FAIL [M1 unexpected .attempt file created on live bogus rev]"; fail=$((fail+1))
+fi
+out_vc="$(bash "$RUN" attest verify-chain 2>&1)"; ck 0 $? "M1 verify-chain still ok after invalid calls"
+rm -rf "$SNAP" "$SB"
+
+# M2a: shallow clone (--depth=1) truncating base fails closed and preserves existing receipt + chain.log
+setup_repo
+truncated_base="$(git -C "$SB" rev-parse HEAD)"
+mkdir -p "$SB/src"; printf 'shallow1\n' > "$SB/src/app.py"
+git -C "$SB" add -A && git -C "$SB" commit -qm m2a_code
+bash "$RUN" attest semantic --card C-001 --base "$truncated_base" --revision HEAD --owner bin/owner_semantic_card.txt >/dev/null; ck 0 $? "M2a valid mint before shallow clone"
+SHALLOW="${SB}-shallow-m2a"
+SNAP="$(mktemp -d)"
+rm -rf "$SHALLOW"
+git clone --no-local --depth=1 -q "$SB" "$SHALLOW"
+ck 0 $? "M2a shallow clone depth=1 succeeds"
+cp -R "$SB/.flow" "$SHALLOW/.flow"
+if git -C "$SHALLOW" cat-file -e "${truncated_base}^{commit}" 2>/dev/null; then
+  ck 1 0 "M2a shallow clone actually truncated base"
+else
+  ck 0 0 "M2a shallow clone actually truncated base"
+fi
+cp "$SHALLOW/.flow/attestations/semantic_gate/card-C-001.receipt" "$SNAP/card.receipt"
+cp "$SHALLOW/.flow/attestations/chain.log" "$SNAP/chain.log"
+export FLOW_PROJECT_ROOT="$SHALLOW"
+out="$(bash "$RUN" attest semantic --card C-001 --base "$truncated_base" --revision HEAD --owner bin/owner_semantic_card.txt 2>&1)"; rc=$?
+if [ "$rc" -ne 0 ]; then
+  echo "  ok   [M2a shallow clone truncated base fails closed rc=$rc]"; pass=$((pass+1))
+else
+  echo "  FAIL [M2a shallow clone truncated base unexpectedly succeeded]"; fail=$((fail+1))
+fi
+ck_same_bytes "$SNAP/card.receipt" "$SHALLOW/.flow/attestations/semantic_gate/card-C-001.receipt" "M2a shallow clone card receipt unchanged"
+ck_same_bytes "$SNAP/chain.log" "$SHALLOW/.flow/attestations/chain.log" "M2a shallow clone chain unchanged"
+rm -rf "$SHALLOW" "$SNAP" "$SB"
+
+# M2b & M2c: fault-injected git shim (diff-tree, ls-tree in diff loop, cat-file blob) stops mint & preserves receipts
+setup_repo
+# Instrument semantic producer to touch an external marker file if invoked
+cat > "$SB/bin/semantic_owner.sh" <<'EOS'
+#!/usr/bin/env bash
+set -u
+if [ -n "${TEST_PRODUCER_MARKER:-}" ]; then : > "$TEST_PRODUCER_MARKER"; fi
+fp=""; while [ $# -gt 0 ]; do case "$1" in --subject-fingerprint) shift; fp="${1:-}";; esac; shift 2>/dev/null || true; done
+printf 'schema: flow-semantic-result/v1\nsubject_fingerprint: %s\nverdict: pass\ncritical_count: 0\nhigh_count: 0\nevidence_ref: none\n' "$fp"
+EOS
+chmod +x "$SB/bin/semantic_owner.sh"
+git -C "$SB" add bin/semantic_owner.sh && git -C "$SB" commit -qm m2_instrument_producer
+base_m2="$(git -C "$SB" rev-parse HEAD)"
+mkdir -p "$SB/src"; printf 'm2\n' > "$SB/src/app.py"
+git -C "$SB" add -A && git -C "$SB" commit -qm m2_code
+bash "$RUN" attest semantic --card C-001 --base "$base_m2" --revision HEAD --owner bin/owner_semantic_card.txt >/dev/null; ck 0 $? "M2 initial valid card semantic mint"
+bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_live.txt >/dev/null; ck 0 $? "M2 initial valid card live mint"
+
+SNAP="$(mktemp -d)"
+SHIMD="$(mktemp -d)"
+MARK="$SNAP/producer.ran"
+rp_card="$SB/.flow/attestations/semantic_gate/card-C-001.receipt"
+rp_live="$SB/.flow/attestations/live_verify/card-C-001.receipt"
+rp_chain="$SB/.flow/attestations/chain.log"
+ap_live="$SB/.flow/attestations/live_verify/card-C-001.attempt"
+cp "$rp_card" "$SNAP/card.receipt"
+cp "$rp_live" "$SNAP/live.receipt"
+cp "$rp_chain" "$SNAP/chain.log"
+
+REAL_GIT="$(command -v git)"
+cat > "$SHIMD/git" <<EOF
+#!/usr/bin/env bash
+sub=""
+next_arg=""
+skip=0
+for arg in "\$@"; do
+  if [ "\$skip" -eq 1 ]; then
+    skip=0
+    continue
+  fi
+  if [ -z "\$sub" ]; then
+    case "\$arg" in
+      -C|-c|--git-dir|--work-tree) skip=1; continue ;;
+      -*) continue ;;
+      *) sub="\$arg" ;;
+    esac
+  elif [ -z "\$next_arg" ]; then
+    next_arg="\$arg"
+    break
+  fi
+done
+case "\${TEST_GIT_FAULT:-}" in
+  diff-tree)
+    [ "\$sub" = "diff-tree" ] && exit 128
+    ;;
+  ls-tree-diff)
+    if [ "\$sub" = "ls-tree" ]; then
+      for arg in "\$@"; do
+        [ "\$arg" = "src/app.py" ] && exit 128
+      done
+    fi
+    ;;
+  cat-file-blob)
+    [ "\$sub" = "cat-file" ] && [ "\$next_arg" = "blob" ] && exit 128
+    ;;
+  cat-file-cmd-blob)
+    if [ "\$sub" = "cat-file" ] && [ "\$next_arg" = "blob" ]; then
+      for arg in "\$@"; do
+        [ "\$arg" = "\${TEST_FAIL_BLOB:-}" ] && exit 128
+      done
+    fi
+    ;;
+esac
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$SHIMD/git"
+
+# Fault 1: git diff-tree exits 128 while base & revision resolve cleanly
+rm -f "$MARK"
+out="$(PATH="$SHIMD:$PATH" TEST_GIT_FAULT=diff-tree TEST_PRODUCER_MARKER="$MARK" \
+  bash "$RUN" attest semantic --card C-001 --base "$base_m2" --revision HEAD --owner bin/owner_semantic_card.txt 2>&1)"; rc=$?
+ck 1 "$rc" "M2b diff-tree failure exits 1"
+has "$out" 'FAIL: fingerprint' "M2b diff-tree failure reports FAIL: fingerprint"
+if [ ! -e "$MARK" ]; then
+  echo "  ok   [M2b diff-tree failure skips producer execution]"; pass=$((pass+1))
+else
+  echo "  FAIL [M2b diff-tree failure still executed producer]"; fail=$((fail+1))
+fi
+ck_same_bytes "$SNAP/card.receipt" "$rp_card" "M2b diff-tree failure preserves card receipt"
+ck_same_bytes "$SNAP/chain.log" "$rp_chain" "M2b diff-tree failure preserves chain.log"
+
+# Fault 2: git ls-tree exits 128 inside diff-tree loop while owner ls-tree & diff-tree succeed
+rm -f "$MARK"
+out="$(PATH="$SHIMD:$PATH" TEST_GIT_FAULT=ls-tree-diff TEST_PRODUCER_MARKER="$MARK" \
+  bash "$RUN" attest semantic --card C-001 --base "$base_m2" --revision HEAD --owner bin/owner_semantic_card.txt 2>&1)"; rc=$?
+ck 1 "$rc" "M2b ls-tree loop failure exits 1"
+has "$out" 'FAIL: fingerprint' "M2b ls-tree loop failure reports FAIL: fingerprint"
+if [ ! -e "$MARK" ]; then
+  echo "  ok   [M2b ls-tree loop failure skips producer execution]"; pass=$((pass+1))
+else
+  echo "  FAIL [M2b ls-tree loop failure still executed producer]"; fail=$((fail+1))
+fi
+ck_same_bytes "$SNAP/card.receipt" "$rp_card" "M2b ls-tree loop failure preserves card receipt"
+ck_same_bytes "$SNAP/chain.log" "$rp_chain" "M2b ls-tree loop failure preserves chain.log"
+
+# Fault 3a: git cat-file blob fails during live-verify (oracle materialize fails before .attempt)
+out="$(PATH="$SHIMD:$PATH" TEST_GIT_FAULT=cat-file-blob \
+  bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_live.txt 2>&1)"; rc=$?
+ck 1 "$rc" "M2c cat-file blob failure (oracle) exits 1"
+has "$out" 'FAIL: materialize' "M2c cat-file blob failure (oracle) message"
+ck_same_bytes "$SNAP/live.receipt" "$rp_live" "M2c cat-file blob failure (oracle) preserves live receipt"
+ck_same_bytes "$SNAP/chain.log" "$rp_chain" "M2c cat-file blob failure (oracle) preserves chain.log"
+if [ ! -e "$ap_live" ]; then
+  echo "  ok   [M2c zero .attempt file after oracle cat-file failure]"; pass=$((pass+1))
+else
+  echo "  FAIL [M2c leftover .attempt file after oracle cat-file failure]"; fail=$((fail+1))
+fi
+
+# Fault 3b: git cat-file blob fails specifically on command blob (after oracle materializes, before .attempt)
+cmd_blob_oid="$(git -C "$SB" rev-parse --verify HEAD:bin/live_probe.sh | tr -d '\r\n')"
+out="$(PATH="$SHIMD:$PATH" TEST_GIT_FAULT=cat-file-cmd-blob TEST_FAIL_BLOB="$cmd_blob_oid" \
+  bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_live.txt 2>&1)"; rc=$?
+ck 1 "$rc" "M2c cat-file blob failure (command) exits 1"
+has "$out" 'FAIL: materialize command' "M2c cat-file blob failure (command) message"
+ck_same_bytes "$SNAP/live.receipt" "$rp_live" "M2c cat-file blob failure (command) preserves live receipt"
+ck_same_bytes "$SNAP/chain.log" "$rp_chain" "M2c cat-file blob failure (command) preserves chain.log"
+if [ ! -e "$ap_live" ]; then
+  echo "  ok   [M2c zero .attempt file after command cat-file failure]"; pass=$((pass+1))
+else
+  echo "  FAIL [M2c leftover .attempt file after command cat-file failure]"; fail=$((fail+1))
+fi
+rm -rf "$SHIMD" "$SNAP" "$SB"
+
+# M3: positive controls (added+modified+deleted diff, card-only commit, stage & live mints)
+setup_repo
+mkdir -p "$SB/src"
+printf 'keep v1\n' > "$SB/src/modified.txt"
+printf 'remove me\n' > "$SB/src/deleted.txt"
+git -C "$SB" add -A && git -C "$SB" commit -qm m3_seed
+base_m3="$(git -C "$SB" rev-parse HEAD)"
+printf 'keep v2\n' > "$SB/src/modified.txt"
+printf 'brand new\n' > "$SB/src/added.txt"
+git -C "$SB" rm -q src/deleted.txt
+git -C "$SB" add -A && git -C "$SB" commit -qm m3_add_mod_del
+out="$(bash "$RUN" attest semantic --card C-001 --base "$base_m3" --revision HEAD --owner bin/owner_semantic_card.txt 2>&1)"; rc=$?
+ck 0 "$rc" "M3 card semantic mint with added+modified+deleted files"
+has "$out" 'verdict=pass' "M3 card semantic verdict pass"
+out_st="$(bash "$RUN" attest status C-001 2>/dev/null)"
+has "$out_st" '^semantic_gate card C-001: current$' "M3 card semantic current with deleted file"
+out_vc="$(bash "$RUN" attest verify-chain 2>&1)"; ck 0 $? "M3 verify-chain OK"
+has "$out_vc" '^chain: OK ' "M3 chain OK output"
+# Out-of-scope commit keeps semantic_gate current
+printf 'unrelated doc\n' > "$SB/README.md"
+git -C "$SB" add README.md && git -C "$SB" commit -qm m3_out_of_scope
+out_st="$(bash "$RUN" attest status C-001 2>/dev/null)"
+has "$out_st" '^semantic_gate card C-001: current$' "M3 out-of-scope commit keeps added+modified+deleted receipt current"
+
+# Card-only commit (cards/C-001.md changed in base..head, zero other files)
+base_m3_card="$(git -C "$SB" rev-parse HEAD)"
+awk '{sub(/^\(empty until done\)$/, "$ echo m3-pass -> 0 PASS"); print}' "$SB/cards/C-001.md" > "$SB/cards/C-001.md.tmp" \
+  && mv "$SB/cards/C-001.md.tmp" "$SB/cards/C-001.md"
+git -C "$SB" add cards/C-001.md && git -C "$SB" commit -qm m3_card_only
+out="$(bash "$RUN" attest semantic --card C-001 --base "$base_m3_card" --revision HEAD --owner bin/owner_semantic_card.txt 2>&1)"; rc=$?
+ck 0 "$rc" "M3 card-only semantic mint succeeds"
+out_st="$(bash "$RUN" attest status C-001 2>/dev/null)"
+has "$out_st" '^semantic_gate card C-001: current$' "M3 card-only semantic status current"
+
+# Stage semantic_gate and card live_verify valid mints
+out="$(bash "$RUN" attest semantic --stage 05-contract --revision HEAD --owner bin/owner_semantic_stage.txt 2>&1)"; rc=$?
+ck 0 "$rc" "M3 stage semantic valid mint"
+out_st="$(bash "$RUN" attest status 05-contract 2>/dev/null)"
+has "$out_st" '^semantic_gate stage 05-contract: current$' "M3 stage semantic status current"
+out="$(bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_live.txt 2>&1)"; rc=$?
+ck 0 "$rc" "M3 card live_verify valid mint"
+out_st="$(bash "$RUN" attest status C-001 2>/dev/null)"
+has "$out_st" '^live_verify card C-001: current$' "M3 card live_verify status current"
+out_vc="$(bash "$RUN" attest verify-chain 2>&1)"; ck 0 $? "M3 final verify-chain OK"
+rm -rf "$SB"
+
 echo
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
