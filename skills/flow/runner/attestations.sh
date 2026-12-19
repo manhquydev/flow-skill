@@ -1939,8 +1939,13 @@ _att_mint_live() {
     _att_lock_release "$lname"; echo "FAIL: materialize command"; return 1
   }
   ap="$(_att_attempt_path "$id")"
-  mkdir -p "$(dirname "$ap")" 2>/dev/null || true
-  printf 'pid=%s\nstart=%s\nhost=%s\n' "$$" "$(_att_now_s)" "$(uname -n 2>/dev/null || echo host)" > "$ap"
+  if ! mkdir -p "$(dirname "$ap")" 2>/dev/null ||
+     ! { printf 'pid=%s\nstart=%s\nhost=%s\n' "$$" "$(_att_now_s)" "$(uname -n 2>/dev/null || echo host)" > "$ap"; } 2>/dev/null; then
+    rm -f "$oracle_exec" "$cmd_exec" 2>/dev/null || true
+    _att_lock_release "$lname"
+    echo "FAIL: attempt marker"
+    return 1
+  fi
   _att_run_supervised "$oracle_exec" --subject-id "$id" --subject-revision "$full" --target-id "$target"
   rm -f "$oracle_exec" 2>/dev/null || true
   rcode="$(_att_result_code_str)"
@@ -1959,7 +1964,6 @@ _att_mint_live() {
   rm -f "$cmd_exec" 2>/dev/null || true
   local rfp
   rfp="$(_att_hash_text "result|${rcode}|${_ATT_RUN_MS}|${cfp}")" || {
-    rm -f "$ap" 2>/dev/null || true
     _att_lock_release "$lname"
     echo "FAIL: result fp"
     return 1
@@ -1975,7 +1979,11 @@ _att_mint_live() {
   _ATT_W_target_id="$target"
   _ATT_W_revision_oracle_ref="repo:${oracle_rel}"
   _ATT_W_revision_oracle_fingerprint="$o_fp"
-  _att_write_receipt || true
+  if ! _att_write_receipt; then
+    _att_lock_release "$lname"
+    echo "FAIL: write receipt"
+    return 1
+  fi
   rm -f "$ap" 2>/dev/null || true
   _att_lock_release "$lname"
   echo "PASS: live_verify $id verdict=$verdict result=$rcode"
@@ -2000,7 +2008,11 @@ _att_recover_live() {
   _ATT_W_result_fingerprint="git-sha1:0"; _ATT_W_duration_ms=0
   _ATT_W_target_id=none
   _ATT_W_revision_oracle_ref=none; _ATT_W_revision_oracle_fingerprint="git-sha1:0"
-  _att_write_receipt || true
+  if ! _att_write_receipt; then
+    _att_lock_release "$lname"
+    echo "FAIL: write receipt"
+    return 1
+  fi
   rm -f "$ap" 2>/dev/null || true
   _att_lock_release "$lname"
   echo "PASS: recovered live attempt for $id as fail"

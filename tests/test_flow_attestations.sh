@@ -884,6 +884,355 @@ out_st="$(bash "$RUN" attest status 2>/dev/null)"
 has "$out_st" '^auto: ACTIVE$' "N4 auto ACTIVE after 2-card refresh"
 rm -rf "$SB"
 
+echo "O) live_verify .attempt marker preservation on post-run hash/write faults (no false PASS from stale pass receipt)"
+not_has() { if printf '%s' "$1" | grep -qE "$2"; then echo "  FAIL [$3]"; fail=$((fail+1)); else echo "  ok   [$3]"; pass=$((pass+1)); fi; }
+
+ck_live_lock_released() { # $1 label
+  if [ ! -e "$SB/.flow/locks/subj-C-001-live_verify.lock.d" ] &&
+     [ ! -e "$SB/.flow/locks/subj-live_verify-C-001.lock.d" ]; then
+    echo "  ok   [$1]"; pass=$((pass+1))
+  else
+    echo "  FAIL [$1] live_verify lock still held"; fail=$((fail+1))
+  fi
+}
+
+make_result_hash_git_shim() {
+  SHIMD="$(mktemp -d)"
+  REAL_GIT="$(command -v git)"
+  cat > "$SHIMD/git" <<EOF
+#!/usr/bin/env bash
+sub=""
+has_stdin=0
+has_nofilters=0
+skip=0
+for arg in "\$@"; do
+  if [ "\$skip" -eq 1 ]; then
+    skip=0
+    continue
+  fi
+  if [ -z "\$sub" ]; then
+    case "\$arg" in
+      -C|-c|--git-dir|--work-tree) skip=1; continue ;;
+      -*) continue ;;
+      *) sub="\$arg" ;;
+    esac
+  else
+    case "\$arg" in
+      --stdin) has_stdin=1 ;;
+      --no-filters) has_nofilters=1 ;;
+    esac
+  fi
+done
+if [ "\${TEST_GIT_FAULT:-}" = "hash-object-result" ] && [ "\$sub" = "hash-object" ] && [ "\$has_stdin" -eq 1 ] && [ "\$has_nofilters" -eq 0 ]; then
+  tmpin="\$(mktemp "\${TMPDIR:-/tmp}/gitshim.XXXXXX")"
+  cat > "\$tmpin"
+  first7="\$(head -c 7 "\$tmpin" 2>/dev/null || true)"
+  if [ "\$first7" = "result|" ]; then
+    rm -f "\$tmpin"
+    exit 128
+  fi
+  "$REAL_GIT" "\$@" < "\$tmpin"
+  rc=\$?
+  rm -f "\$tmpin"
+  exit "\$rc"
+fi
+exec "$REAL_GIT" "\$@"
+EOF
+  chmod +x "$SHIMD/git"
+}
+
+make_receipt_mv_shim() {
+  MVSHIM="$(mktemp -d)"
+  REAL_MV="$(command -v mv)"
+  cat > "$MVSHIM/mv" <<EOF
+#!/usr/bin/env bash
+last=""
+for arg in "\$@"; do
+  last="\$arg"
+done
+if [ "\${TEST_MV_FAULT:-}" = "receipt-write" ]; then
+  case "\$last" in
+    *.receipt) exit 1 ;;
+  esac
+fi
+exec "$REAL_MV" "\$@"
+EOF
+  chmod +x "$MVSHIM/mv"
+}
+
+FAKE_LIVE="$(mktemp -d)"
+SNAP="$(mktemp -d)"
+make_result_hash_git_shim
+make_receipt_mv_shim
+
+# Isolate system/global gitconfig (e.g. hosted runner Git LFS filters) for deterministic handoff-evidence.
+ORIG_O_NOSYS="${GIT_CONFIG_NOSYSTEM-__UNSET__}"
+ORIG_O_GLOBAL="${GIT_CONFIG_GLOBAL-__UNSET__}"
+o_git_cfg="$FAKE_LIVE/test.gitconfig"
+: > "$o_git_cfg"
+if command -v cygpath >/dev/null 2>&1; then o_git_cfg="$(cygpath -m "$o_git_cfg")"; fi
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$o_git_cfg"
+unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+export TEST_FAKE_LIVE_DIR="$FAKE_LIVE"
+
+setup_repo
+printf '# C-001\nstatus: todo\ndeps: none\nimplements: none\nrisk: standard\nrisk-reason: ordinary feature work\nrisk-ack: none\n## Scope\none\n## Allowed files\nsrc/\n## Verify\n- [x] true\n## Done-evidence\ncli runs\n## Evidence\n$ curl https://app.internal/healthz -> 200 PASS\n' > "$SB/cards/C-001.md"
+printf '# C-002\nstatus: todo\ndeps: C-001\nimplements: none\nrisk: standard\nrisk-reason: downstream card\nrisk-ack: none\n## Scope\ntwo\n## Allowed files\nlib/\n## Verify\n- [ ] true\n## Done-evidence\ncli runs\n## Evidence\n(empty until done)\n' > "$SB/cards/C-002.md"
+
+cat > "$SB/bin/live_oracle.sh" <<'EOS'
+#!/usr/bin/env bash
+set -u
+rev=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --subject-revision) shift; rev="${1:-}" ;;
+  esac
+  shift 2>/dev/null || true
+done
+if [ -n "${TEST_FAKE_LIVE_DIR:-}" ]; then
+  printf 'ran\n' > "$TEST_FAKE_LIVE_DIR/oracle.ran"
+  if [ -f "$TEST_FAKE_LIVE_DIR/oracle.oid" ]; then
+    cat "$TEST_FAKE_LIVE_DIR/oracle.oid"
+  else
+    printf '%s\n' "$rev"
+  fi
+  if [ -f "$TEST_FAKE_LIVE_DIR/oracle.rc" ]; then
+    exit "$(cat "$TEST_FAKE_LIVE_DIR/oracle.rc")"
+  fi
+  exit 0
+fi
+printf '%s\n' "$rev"
+EOS
+
+cat > "$SB/bin/live_probe.sh" <<'EOS'
+#!/usr/bin/env bash
+set -u
+if [ -n "${TEST_FAKE_LIVE_DIR:-}" ]; then
+  printf 'ran\n' > "$TEST_FAKE_LIVE_DIR/probe.ran"
+  if [ -f "$TEST_FAKE_LIVE_DIR/probe.rc" ]; then
+    exit "$(cat "$TEST_FAKE_LIVE_DIR/probe.rc")"
+  fi
+fi
+exit 0
+EOS
+chmod +x "$SB/bin/live_oracle.sh" "$SB/bin/live_probe.sh"
+git -C "$SB" add -A && git -C "$SB" commit -qm "o_setup"
+base_o="$(git -C "$SB" rev-parse HEAD)"
+mkdir -p "$SB/src"; printf 'o_v1\n' > "$SB/src/app.py"
+git -C "$SB" add -A && git -C "$SB" commit -qm "o_code"
+
+bash "$RUN" attest semantic --stage 05-contract --revision HEAD --owner bin/owner_semantic_stage.txt >/dev/null; ck 0 $? "O setup stage 05 semantic pass"
+bash "$RUN" attest semantic --card C-001 --base "$base_o" --revision HEAD --owner bin/owner_semantic_card.txt >/dev/null; ck 0 $? "O setup card C-001 semantic pass"
+bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_live.txt >/dev/null; ck 0 $? "O setup initial live-verify pass"
+[ -f "$FAKE_LIVE/oracle.ran" ] && [ -f "$FAKE_LIVE/probe.ran" ]; ck 0 $? "O setup oracle and probe markers ran"
+bash "$RUN" auto >/dev/null; ck 0 $? "O setup flow auto active"
+out_st="$(bash "$RUN" attest status C-001 2>/dev/null)"
+has "$out_st" '^auto: ACTIVE$' "O setup auto is ACTIVE"
+has "$out_st" '^live_verify card C-001: current$' "O setup live_verify initially current"
+
+rp_live="$SB/.flow/attestations/live_verify/card-C-001.receipt"
+rp_chain="$SB/.flow/attestations/chain.log"
+ap_live="$SB/.flow/attestations/live_verify/card-C-001.attempt"
+
+# O1a: todo card attempting card done after failed probe rerun + post-run result| hash-object fault
+rm -f "$FAKE_LIVE/oracle.ran" "$FAKE_LIVE/probe.ran" "$FAKE_LIVE/oracle.oid" "$FAKE_LIVE/oracle.rc"
+printf '1\n' > "$FAKE_LIVE/probe.rc"
+cp "$rp_live" "$SNAP/o1a_live.receipt"
+cp "$rp_chain" "$SNAP/o1a_chain.log"
+
+out="$(PATH="$SHIMD:$PATH" TEST_GIT_FAULT=hash-object-result \
+  bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_live.txt 2>&1)"; rc=$?
+ck 1 "$rc" "O1a failed live-verify + result| hash fault exits 1"
+has "$out" 'FAIL: result fp' "O1a prints FAIL: result fp"
+not_has "$out" 'PASS: live_verify' "O1a does not print PASS: live_verify"
+[ -f "$FAKE_LIVE/oracle.ran" ] && [ -f "$FAKE_LIVE/probe.ran" ]; ck 0 $? "O1a pre-hashes passed and failing probe actually executed"
+[ -f "$ap_live" ]; ck 0 $? "O1a preserves card-C-001.attempt on disk"
+ck_live_lock_released "O1a releases live_verify subject lock"
+ck_same_bytes "$SNAP/o1a_live.receipt" "$rp_live" "O1a old pass receipt untouched on disk (must remain masked by .attempt)"
+ck_same_bytes "$SNAP/o1a_chain.log" "$rp_chain" "O1a chain.log untouched on result| hash fault"
+
+out_st="$(bash "$RUN" attest status C-001 2>/dev/null)"
+has "$out_st" '^live_verify card C-001: blocked-attempt$' "O1a status after Git recovery is blocked-attempt"
+not_has "$out_st" '^live_verify card C-001: current$' "O1a status after Git recovery is NOT current"
+out_done="$(bash "$RUN" card done C-001 2>&1)"; rc=$?
+ck 1 "$rc" "O1a card done C-001 blocked after failed probe + result| hash fault"
+has "$out_done" 'BLOCK: live attempt in progress for C-001' "O1a card done reports live attempt in progress"
+c001_st="$(grep -m1 '^status:' "$SB/cards/C-001.md" | awk '{print $2}' | tr -d '\r')"
+ck "todo" "$c001_st" "O1a C-001 remains status: todo (no false PASS)"
+
+# O1b: done card re-verified after live regression + result| hash fault across check, ready, handoff-evidence, and manual mode
+rm -f "$FAKE_LIVE/probe.rc" "$FAKE_LIVE/oracle.ran" "$FAKE_LIVE/probe.ran"
+bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_live.txt >/dev/null; ck 0 $? "O1b healthy live-verify pass clears .attempt"
+[ ! -e "$ap_live" ]; ck 0 $? "O1b healthy live-verify removes .attempt"
+out_done="$(bash "$RUN" card done C-001 2>&1)"; rc=$?
+ck 0 "$rc" "O1b card done C-001 succeeds when live-verify passes"
+c001_st="$(grep -m1 '^status:' "$SB/cards/C-001.md" | awk '{print $2}' | tr -d '\r')"
+ck "done" "$c001_st" "O1b C-001 is status: done"
+out_chk="$(bash "$RUN" check C-001 2>&1)"; ck 0 $? "O1b baseline check C-001 exits 0"
+has "$out_chk" 'PASS: C-001 is valid' "O1b baseline check C-001 reports PASS"
+out_ev="$(bash "$RUN" handoff-evidence C-001 2>&1)"; ck 0 $? "O1b baseline handoff-evidence exits 0"
+has "$out_ev" '"live":"pass"' "O1b baseline handoff-evidence live=pass"
+has "$out_ev" '"result":"verified"' "O1b baseline handoff-evidence result=verified"
+out_rdy="$(bash "$RUN" ready 2>&1)"; ck 0 $? "O1b baseline flow ready exits 0"
+has "$out_rdy" 'BUILDABLE C-002' "O1b baseline flow ready lists C-002 as BUILDABLE"
+
+rm -f "$FAKE_LIVE/oracle.ran" "$FAKE_LIVE/probe.ran"
+printf '7\n' > "$FAKE_LIVE/probe.rc"
+cp "$rp_live" "$SNAP/o1b_live.receipt"
+cp "$rp_chain" "$SNAP/o1b_chain.log"
+out="$(PATH="$SHIMD:$PATH" TEST_GIT_FAULT=hash-object-result \
+  bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_live.txt 2>&1)"; rc=$?
+ck 1 "$rc" "O1b regression live-verify + result| hash fault exits 1"
+has "$out" 'FAIL: result fp' "O1b prints FAIL: result fp"
+[ -f "$FAKE_LIVE/probe.ran" ]; ck 0 $? "O1b failing probe (exit 7) executed"
+[ -f "$ap_live" ]; ck 0 $? "O1b .attempt preserved on disk"
+ck_live_lock_released "O1b releases live_verify subject lock"
+ck_same_bytes "$SNAP/o1b_live.receipt" "$rp_live" "O1b old pass receipt still on disk"
+
+out_st="$(bash "$RUN" attest status C-001 2>/dev/null)"
+has "$out_st" '^live_verify card C-001: blocked-attempt$' "O1b status reports blocked-attempt"
+out_chk="$(bash "$RUN" check C-001 2>&1)"; rc=$?
+ck 1 "$rc" "O1b check C-001 exits 1 (no false PASS from old receipt)"
+has "$out_chk" 'BLOCK: live attempt in progress for C-001' "O1b check C-001 blocks on live attempt in progress"
+not_has "$out_chk" '^PASS:' "O1b check C-001 does NOT report PASS"
+out_rdy="$(bash "$RUN" ready 2>&1)"; rc=$?
+if [ "$rc" -ne 0 ]; then
+  echo "  ok   [O1b flow ready exits non-zero ($rc)]"; pass=$((pass+1))
+else
+  echo "  FAIL [O1b flow ready unexpectedly exited 0]"; fail=$((fail+1))
+fi
+not_has "$out_rdy" 'BUILDABLE C-002' "O1b flow ready does NOT report C-002 as BUILDABLE"
+out_ev="$(bash "$RUN" handoff-evidence C-001 2>&1)"; ck 0 $? "O1b handoff-evidence exits 0"
+has "$out_ev" '"live":"interrupted"' "O1b handoff-evidence reports live=interrupted"
+has "$out_ev" '"result":"unverified"' "O1b handoff-evidence reports result=unverified"
+not_has "$out_ev" '"live":"pass"|"result":"verified"' "O1b handoff-evidence never reports live=pass or result=verified"
+
+bash "$RUN" auto stop >/dev/null; ck 0 $? "O1b auto stop succeeds"
+out_chk_man="$(bash "$RUN" check C-001 2>&1)"
+has "$out_chk_man" 'WARNING: card C-001 live_verify receipt missing/stale/red' "O1b manual check warns on interrupted live_verify"
+out_res_man="$(bash "$RUN" resume --card C-001 2>&1)"
+has "$out_res_man" 'WARNING: card C-001 has a live attempt in progress or was interrupted' "O1b manual resume --card warns on interrupted live attempt"
+not_has "$out_res_man" 'card C-001 is already done' "O1b manual resume --card does not claim already done"
+bash "$RUN" auto >/dev/null; ck 0 $? "O1b re-activate flow auto"
+
+# O1c: oracle revision drift/failure + result| hash fault
+rm -f "$FAKE_LIVE/probe.rc" "$FAKE_LIVE/oracle.oid" "$FAKE_LIVE/oracle.rc"
+bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_live.txt >/dev/null; ck 0 $? "O1c restore clean live_verify pass"
+bash "$RUN" check C-001 >/dev/null 2>&1; ck 0 $? "O1c check C-001 passes before oracle drift"
+rm -f "$FAKE_LIVE/oracle.ran" "$FAKE_LIVE/probe.ran"
+printf 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n' > "$FAKE_LIVE/oracle.oid"
+out="$(PATH="$SHIMD:$PATH" TEST_GIT_FAULT=hash-object-result \
+  bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_live.txt 2>&1)"; rc=$?
+ck 1 "$rc" "O1c oracle drift + result| hash fault exits 1"
+has "$out" 'FAIL: result fp' "O1c prints FAIL: result fp"
+[ -f "$FAKE_LIVE/oracle.ran" ] && [ ! -e "$FAKE_LIVE/probe.ran" ]; ck 0 $? "O1c oracle ran and probe was skipped on OID mismatch"
+[ -f "$ap_live" ]; ck 0 $? "O1c preserves .attempt on oracle drift + hash fault"
+ck_live_lock_released "O1c releases live_verify subject lock"
+out_st="$(bash "$RUN" attest status C-001 2>/dev/null)"
+has "$out_st" '^live_verify card C-001: blocked-attempt$' "O1c status after Git recovery is blocked-attempt"
+out_chk="$(bash "$RUN" check C-001 2>&1)"; rc=$?
+ck 1 "$rc" "O1c check C-001 exits 1 after oracle drift + hash fault"
+has "$out_chk" 'BLOCK: live attempt in progress for C-001' "O1c check C-001 blocks on live attempt in progress"
+
+# O2: post-execution _att_write_receipt fault in _att_mint_live AND _att_recover_live preserves .attempt and blocks false PASS
+rm -f "$FAKE_LIVE/oracle.oid" "$FAKE_LIVE/oracle.rc" "$FAKE_LIVE/probe.rc"
+bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_live.txt >/dev/null; ck 0 $? "O2 restore clean live_verify pass"
+bash "$RUN" check C-001 >/dev/null 2>&1; ck 0 $? "O2 baseline check C-001 passes"
+
+rm -f "$FAKE_LIVE/oracle.ran" "$FAKE_LIVE/probe.ran"
+printf '1\n' > "$FAKE_LIVE/probe.rc"
+cp "$rp_live" "$SNAP/o2_live.receipt"
+out="$(PATH="$MVSHIM:$PATH" TEST_MV_FAULT=receipt-write \
+  bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_live.txt 2>&1)"; rc=$?
+ck 1 "$rc" "O2 live-verify receipt write failure exits 1"
+has "$out" 'FAIL: write receipt' "O2 live-verify prints FAIL: write receipt"
+not_has "$out" 'PASS: live_verify' "O2 live-verify does not print PASS: live_verify"
+[ -f "$FAKE_LIVE/probe.ran" ]; ck 0 $? "O2 failing probe executed before write receipt fault"
+[ -f "$ap_live" ]; ck 0 $? "O2 live-verify preserves card-C-001.attempt on write failure"
+ck_live_lock_released "O2 live-verify releases subject lock on write failure"
+ck_same_bytes "$SNAP/o2_live.receipt" "$rp_live" "O2 old pass receipt untouched on atomic mv failure"
+
+out_st="$(bash "$RUN" attest status C-001 2>/dev/null)"
+has "$out_st" '^live_verify card C-001: blocked-attempt$' "O2 status is blocked-attempt after receipt write failure"
+out_chk="$(bash "$RUN" check C-001 2>&1)"; rc=$?
+ck 1 "$rc" "O2 check C-001 exits 1 after receipt write failure"
+has "$out_chk" 'BLOCK: live attempt in progress for C-001' "O2 check C-001 blocks on live attempt in progress"
+out_ev="$(bash "$RUN" handoff-evidence C-001 2>&1)"
+has "$out_ev" '"live":"interrupted"' "O2 handoff-evidence reports live=interrupted"
+has "$out_ev" '"result":"unverified"' "O2 handoff-evidence reports result=unverified"
+
+out_rec="$(PATH="$MVSHIM:$PATH" TEST_MV_FAULT=receipt-write \
+  bash "$RUN" attest recover C-001 --mark-failed 2>&1)"; rc=$?
+ck 1 "$rc" "O2 recover --mark-failed receipt write failure exits 1"
+has "$out_rec" 'FAIL: write receipt' "O2 recover prints FAIL: write receipt"
+not_has "$out_rec" 'PASS: recovered' "O2 recover does not print PASS: recovered"
+[ -f "$ap_live" ]; ck 0 $? "O2 recover preserves card-C-001.attempt when fail receipt write fails"
+ck_live_lock_released "O2 recover releases subject lock on write failure"
+out_chk="$(bash "$RUN" check C-001 2>&1)"; rc=$?
+ck 1 "$rc" "O2 check C-001 still exits 1 after failed recover write"
+has "$out_chk" 'BLOCK: live attempt in progress for C-001' "O2 check C-001 still blocks on preserved .attempt"
+
+# O3: pre-execution .attempt marker write failure aborts before running oracle or probe
+rm -f "$ap_live" && mkdir -p "$ap_live"
+rm -f "$FAKE_LIVE/oracle.ran" "$FAKE_LIVE/probe.ran"
+out="$(bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_live.txt 2>&1)"; rc=$?
+ck 1 "$rc" "O3 .attempt directory collision exits 1"
+has "$out" 'FAIL: attempt marker' "O3 prints FAIL: attempt marker"
+not_has "$out" 'PASS: live_verify' "O3 does not print PASS: live_verify"
+[ ! -e "$FAKE_LIVE/oracle.ran" ] && [ ! -e "$FAKE_LIVE/probe.ran" ]; ck 0 $? "O3 aborts before spawning oracle or probe"
+ck_live_lock_released "O3 releases live_verify subject lock"
+rmdir "$ap_live"
+printf 'pid=99999\nstart=1\nhost=test\n' > "$ap_live"
+
+# O4: clean recovery & positive control lifecycle (blocked-attempt -> recover -> red -> failing rerun red -> healthy rerun current/PASS)
+out_rec="$(bash "$RUN" attest recover C-001 --mark-failed 2>&1)"; rc=$?
+ck 0 "$rc" "O4 recover --mark-failed exits 0"
+has "$out_rec" 'PASS: recovered live attempt for C-001 as fail' "O4 recover prints PASS message"
+[ ! -e "$ap_live" ]; ck 0 $? "O4 recover removes card-C-001.attempt"
+tr -d '\r' < "$rp_live" | grep -qxF 'verdict: fail'; ck 0 $? "O4 recover writes verdict: fail receipt"
+out_st="$(bash "$RUN" attest status C-001 2>/dev/null)"
+has "$out_st" '^live_verify card C-001: red$' "O4 status after recover is red"
+out_vc="$(bash "$RUN" attest verify-chain 2>&1)"; ck 0 $? "O4 verify-chain OK after recover"
+has "$out_vc" '^chain: OK ' "O4 verify-chain output OK after recover"
+out_chk="$(bash "$RUN" check C-001 2>&1)"; rc=$?
+ck 1 "$rc" "O4 check C-001 exits 1 when live receipt is red"
+has "$out_chk" 'BLOCK: card C-001 needs current live_verify pass receipt' "O4 check C-001 blocks on red live receipt"
+
+rm -f "$FAKE_LIVE/oracle.oid" "$FAKE_LIVE/oracle.rc"
+printf '2\n' > "$FAKE_LIVE/probe.rc"
+out="$(bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_live.txt 2>&1)"; rc=$?
+ck 1 "$rc" "O4 normal failing live-verify rerun (exit 2) exits 1"
+[ ! -e "$ap_live" ]; ck 0 $? "O4 normal failing live-verify removes .attempt"
+tr -d '\r' < "$rp_live" | grep -qxF 'verdict: fail'; ck 0 $? "O4 failing rerun writes verdict: fail"
+tr -d '\r' < "$rp_live" | grep -qxF 'result_code: exit:2'; ck 0 $? "O4 failing rerun records result_code: exit:2"
+out_st="$(bash "$RUN" attest status C-001 2>/dev/null)"
+has "$out_st" '^live_verify card C-001: red$' "O4 status after failing rerun is red"
+out_vc="$(bash "$RUN" attest verify-chain 2>&1)"; ck 0 $? "O4 verify-chain OK after failing rerun"
+has "$out_vc" '^chain: OK ' "O4 verify-chain output OK after failing rerun"
+bash "$RUN" check C-001 >/dev/null 2>&1; ck 1 $? "O4 check C-001 exits 1 after failing rerun"
+
+rm -f "$FAKE_LIVE/probe.rc" "$FAKE_LIVE/oracle.oid" "$FAKE_LIVE/oracle.rc"
+out="$(bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_live.txt 2>&1)"; rc=$?
+ck 0 "$rc" "O4 healthy live-verify rerun exits 0"
+has "$out" 'PASS: live_verify C-001 verdict=pass result=exit:0' "O4 healthy rerun prints PASS verdict=pass result=exit:0"
+[ ! -e "$ap_live" ]; ck 0 $? "O4 healthy rerun leaves no .attempt"
+out_st="$(bash "$RUN" attest status C-001 2>/dev/null)"
+has "$out_st" '^live_verify card C-001: current$' "O4 status after healthy rerun is current"
+out_vc="$(bash "$RUN" attest verify-chain 2>&1)"; ck 0 $? "O4 verify-chain OK after healthy rerun"
+has "$out_vc" '^chain: OK ' "O4 verify-chain output OK after healthy rerun"
+out_chk="$(bash "$RUN" check C-001 2>&1)"; ck 0 $? "O4 check C-001 exits 0 after healthy rerun"
+has "$out_chk" 'PASS: C-001 is valid' "O4 check C-001 reports PASS"
+out_ev="$(bash "$RUN" handoff-evidence C-001 2>&1)"; ck 0 $? "O4 handoff-evidence exits 0 after healthy rerun"
+has "$out_ev" '"live":"pass"' "O4 handoff-evidence live=pass"
+has "$out_ev" '"result":"verified"' "O4 handoff-evidence result=verified"
+out_rdy="$(bash "$RUN" ready 2>&1)"; ck 0 $? "O4 flow ready exits 0 after healthy rerun"
+has "$out_rdy" 'BUILDABLE C-002' "O4 flow ready lists C-002 as BUILDABLE"
+
+unset TEST_FAKE_LIVE_DIR
+if [ "$ORIG_O_NOSYS" = "__UNSET__" ]; then unset GIT_CONFIG_NOSYSTEM; else export GIT_CONFIG_NOSYSTEM="$ORIG_O_NOSYS"; fi
+if [ "$ORIG_O_GLOBAL" = "__UNSET__" ]; then unset GIT_CONFIG_GLOBAL; else export GIT_CONFIG_GLOBAL="$ORIG_O_GLOBAL"; fi
+rm -rf "$SHIMD" "$MVSHIM" "$FAKE_LIVE" "$SNAP" "$SB"
+
 echo
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
