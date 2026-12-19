@@ -106,14 +106,14 @@ After installation completes, restart or reload your coding agent in your projec
 
 | | |
 |---|---|
-| **Release target** | npm **1.0.1** / skill **v1.0.1** — intended channel `latest`; not a publication receipt |
+| **Release target** | npm **1.1.0** / skill **v1.1.0** — intended channel `latest`; not a publication receipt |
 | **Node.js** | `>= 22.14.0` (installer) |
 | **Runtime (Flow v1)** | Python `>= 3.7` from [python.org](https://www.python.org/) (`sqlite3` built in) · Windows: [Git for Windows](https://git-scm.com/) (Git Bash) |
 | **Documentation** | [flowskill.io.vn](https://flowskill.io.vn) |
 | **Repository** | [GitHub: manhquydev/flow-skill](https://github.com/manhquydev/flow-skill) |
 | **License** | MIT |
 
-Publication status verified 2026-10-30: GitHub skill release v1.0.0 (2026-10-24) and npm installer 1.0.0 (2026-10-25); registry `latest` is 1.0.0. See the [migration guide](https://github.com/manhquydev/flow-skill/blob/master/docs/migration-v1.md) for the verified pre-v1 rollback pair.
+Publication status verified 2026-12-17: GitHub skill release v1.0.1 (2026-11-27) and npm installer 1.0.1 (2026-11-27); registry `latest` is 1.0.1. See the [migration guide](https://github.com/manhquydev/flow-skill/blob/master/docs/migration-v1.md) for the verified pre-v1 rollback pair.
 
 ---
 

@@ -6,5 +6,5 @@
 # Wave-1 initial record = HEAD blobs (A5 is a drift detector, not a translation rewrite).
 # Root pair re-recorded after the landing-card rewrite (same structure both sides).
 # npm-wrapper pair aligned at 0.7.1 / skill v0.31.0.
-README.md README_VN.md be3986afaba3d47f350a82ac1499f26840afd4d3 424474af271222a1a83f250c572240584f8c6c75
-npm-wrapper/README.md npm-wrapper/README_VN.md 5ab857d4998c768572cfb862c9f118f1125489e3 91a0fbfb832bb6b65be5606dc15faf1d51c48a49
+README.md README_VN.md b25958f636f56b20216045126f678ed223b48dc4 9dbe50b322d66c4847267386744bce13f7fb1bce
+npm-wrapper/README.md npm-wrapper/README_VN.md 2110d67a85fc476e42ce71237d3da7f55d8f787e 32b5d7c32e1112859cbcf8f2f82857bdc85bcb96

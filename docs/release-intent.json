@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "intent": true,
-  "npm_version": "1.0.1",
-  "skill_version": "1.0.1",
+  "npm_version": "1.1.0",
+  "skill_version": "1.1.0",
   "channel": "latest",
   "compatibility": "backwards-compatible",
   "security_rights_expanded": false

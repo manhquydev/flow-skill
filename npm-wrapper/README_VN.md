@@ -106,14 +106,14 @@ Sau khi cài đặt hoàn tất, hãy khởi động lại hoặc tải lại co
 
 | | |
 |---|---|
-| **Mục tiêu phát hành** | npm **1.0.1** / skill **v1.0.1** — kênh dự kiến `latest`; không phải biên nhận đã phát hành |
+| **Mục tiêu phát hành** | npm **1.1.0** / skill **v1.1.0** — kênh dự kiến `latest`; không phải biên nhận đã phát hành |
 | **Node.js** | `>= 22.14.0` (trình cài đặt) |
 | **Môi trường chạy (Flow v1)** | Python `>= 3.7` từ [python.org](https://www.python.org/) (`sqlite3` có sẵn) · Windows: [Git for Windows](https://git-scm.com/) (Git Bash) |
 | **Tài liệu** | [flowskill.io.vn](https://flowskill.io.vn) |
 | **Kho lưu trữ** | [GitHub: manhquydev/flow-skill](https://github.com/manhquydev/flow-skill) |
 | **Giấy phép** | MIT |
 
-Bản phát hành đã xác minh ngày 2026-10-30: GitHub phát hành skill v1.0.0 (2026-10-24) và npm installer 1.0.0 (2026-10-25); registry xác nhận `latest` là 1.0.0. Xem [hướng dẫn migration](https://github.com/manhquydev/flow-skill/blob/master/docs/migration-v1.md) để biết cặp rollback trước v1 đã xác minh.
+Bản phát hành đã xác minh ngày 2026-12-17: GitHub phát hành skill v1.0.1 (2026-11-27) và npm installer 1.0.1 (2026-11-27); registry xác nhận `latest` là 1.0.1. Xem [hướng dẫn migration](https://github.com/manhquydev/flow-skill/blob/master/docs/migration-v1.md) để biết cặp rollback trước v1 đã xác minh.
 
 ---
 
