@@ -3451,7 +3451,11 @@ cmd_auto() {
     _att_auto_lock_release; return 1
   fi
   local cfp; cfp="$_ATT_R_subject_fingerprint"
-  local rfp; rfp="$(_att_risk_fingerprint)"
+  local rfp
+  if ! rfp="$(_att_risk_fingerprint)" || [ -z "$rfp" ]; then
+    echo "FAIL: could not compute risk fingerprint"
+    _att_auto_lock_release; return 1
+  fi
   local by; by="$(_att_sanitize_label "${FLOW_SESSION_ID:-session}")"
   [ -n "$by" ] || by="session"
   _ATT_W_activated_at="$(_att_now_rfc3339)"

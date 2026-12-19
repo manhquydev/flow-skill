@@ -711,6 +711,179 @@ has "$out_st" '^live_verify card C-001: current$' "M3 card live_verify status cu
 out_vc="$(bash "$RUN" attest verify-chain 2>&1)"; ck 0 $? "M3 final verify-chain OK"
 rm -rf "$SB"
 
+echo "N) _att_risk_fingerprint fail-closed & parity regressions"
+make_hash_object_shim() {
+  SHIMD="$(mktemp -d)"
+  REAL_GIT="$(command -v git)"
+  cat > "$SHIMD/git" <<EOF
+#!/usr/bin/env bash
+sub=""
+has_stdin=0
+skip=0
+for arg in "\$@"; do
+  if [ "\$skip" -eq 1 ]; then
+    skip=0
+    continue
+  fi
+  if [ -z "\$sub" ]; then
+    case "\$arg" in
+      -C|-c|--git-dir|--work-tree) skip=1; continue ;;
+      -*) continue ;;
+      *) sub="\$arg" ;;
+    esac
+  else
+    [ "\$arg" = "--stdin" ] && has_stdin=1
+  fi
+done
+if [ "\${TEST_GIT_FAULT:-}" = "hash-object-stdin" ] && [ "\$sub" = "hash-object" ] && [ "\$has_stdin" -eq 1 ]; then
+  exit 128
+fi
+exec "$REAL_GIT" "\$@"
+EOF
+  chmod +x "$SHIMD/git"
+}
+
+setup_auto_ready_repo() {
+  setup_repo
+  printf '# C-001\nstatus: todo\ndeps: none\nimplements: none\nrisk: standard\nrisk-reason: ordinary feature work\nrisk-ack: none\n## Scope\none\n## Allowed files\nbin/\n## Verify\n- [x] true\n## Done-evidence\ncli runs\n## Evidence\n$ curl https://app.internal/healthz -> 200 PASS\n' > "$SB/cards/C-001.md"
+  git -C "$SB" add cards/C-001.md && git -C "$SB" commit -qm "ready_c001"
+  base_n="$(git -C "$SB" rev-parse HEAD)"
+  mkdir -p "$SB/src"; printf 'n_v1\n' > "$SB/src/app.py"
+  git -C "$SB" add -A && git -C "$SB" commit -qm "n_code"
+  bash "$RUN" attest semantic --stage 05-contract --revision HEAD --owner bin/owner_semantic_stage.txt >/dev/null
+  bash "$RUN" attest semantic --card C-001 --base "$base_n" --revision HEAD --owner bin/owner_semantic_card.txt >/dev/null
+  bash "$RUN" attest live-verify C-001 --revision HEAD --owner bin/owner_live.txt >/dev/null
+}
+
+# N1: hash-object --stdin fault during flow auto activation exits 1, writes no auto-state, releases auto-policy lock
+setup_auto_ready_repo
+make_hash_object_shim
+out="$(PATH="$SHIMD:$PATH" TEST_GIT_FAULT=hash-object-stdin bash "$RUN" auto 2>&1)"; rc=$?
+ck 1 "$rc" "N1 auto exits 1 on hash-object --stdin failure"
+has "$out" 'FAIL: could not compute risk fingerprint' "N1 auto prints risk fingerprint error"
+if [ ! -e "$SB/.flow/auto-state" ]; then
+  echo "  ok   [N1 no .flow/auto-state created on failure]"; pass=$((pass+1))
+else
+  echo "  FAIL [N1 unexpected .flow/auto-state created on failure]"; fail=$((fail+1))
+fi
+if [ ! -e "$SB/.flow/locks/auto-policy.lock.d" ]; then
+  echo "  ok   [N1 auto-policy lock released on failure]"; pass=$((pass+1))
+else
+  echo "  FAIL [N1 auto-policy lock held after failure]"; fail=$((fail+1))
+fi
+out="$(bash "$RUN" auto 2>&1)"; rc=$?
+ck 0 "$rc" "N1 subsequent normal flow auto succeeds"
+has "$out" 'PASS: auto ACTIVE' "N1 subsequent normal flow auto ACTIVE"
+SNAP="$(mktemp -d)"
+cp "$SB/.flow/auto-state" "$SNAP/auto-state"
+out="$(PATH="$SHIMD:$PATH" TEST_GIT_FAULT=hash-object-stdin bash "$RUN" auto 2>&1)"; rc=$?
+ck 1 "$rc" "N1 refresh under hash-object fault exits 1"
+ck_same_bytes "$SNAP/auto-state" "$SB/.flow/auto-state" "N1 refresh failure does not clobber existing auto-state"
+if [ ! -e "$SB/.flow/locks/auto-policy.lock.d" ]; then
+  echo "  ok   [N1 auto-policy lock released on refresh failure]"; pass=$((pass+1))
+else
+  echo "  FAIL [N1 auto-policy lock held after refresh failure]"; fail=$((fail+1))
+fi
+rm -rf "$SNAP" "$SHIMD" "$SB"
+
+# N2: after valid flow auto activation, hash-object --stdin fault marks auto STALE and blocks check / card done
+setup_auto_ready_repo
+make_hash_object_shim
+bash "$RUN" auto >/dev/null; ck 0 $? "N2 initial flow auto succeeds"
+out_st="$(bash "$RUN" attest status 2>/dev/null)"
+has "$out_st" '^auto: ACTIVE$' "N2 auto initially ACTIVE"
+
+out_st_fault="$(PATH="$SHIMD:$PATH" TEST_GIT_FAULT=hash-object-stdin bash "$RUN" attest status 2>/dev/null)"
+has "$out_st_fault" '^auto: STALE$' "N2 hash-object fault reports auto: STALE"
+out_chk="$(PATH="$SHIMD:$PATH" TEST_GIT_FAULT=hash-object-stdin bash "$RUN" check C-001 2>&1)"; rc=$?
+ck 1 "$rc" "N2 check C-001 fails closed under hash-object fault"
+has "$out_chk" 'BLOCK: auto state is STALE' "N2 check C-001 blocks on STALE auto state"
+out_done="$(PATH="$SHIMD:$PATH" TEST_GIT_FAULT=hash-object-stdin bash "$RUN" card done C-001 2>&1)"; rc=$?
+ck 1 "$rc" "N2 card done C-001 fails closed under hash-object fault"
+has "$out_done" 'BLOCK: auto state is STALE' "N2 card done C-001 blocks on STALE auto state"
+c001_st="$(grep -m1 '^status:' "$SB/cards/C-001.md" | awk '{print $2}' | tr -d '\r')"
+ck "todo" "$c001_st" "N2 C-001 remains todo when card done blocked"
+
+# N3: poisoned .flow/auto-state (git-sha1:0 / git-sha256:0) fails closed as STALE both with working and failing hash-object
+awk '{sub(/^risk_fingerprint: .*/, "risk_fingerprint: git-sha1:0"); print}' "$SB/.flow/auto-state" > "$SB/.flow/auto-state.tmp" \
+  && mv "$SB/.flow/auto-state.tmp" "$SB/.flow/auto-state"
+out_st="$(bash "$RUN" attest status 2>/dev/null)"
+has "$out_st" '^auto: STALE$' "N3 poisoned git-sha1:0 is STALE when hash-object works"
+out_chk="$(bash "$RUN" check C-001 2>&1)"; rc=$?
+ck 1 "$rc" "N3 poisoned git-sha1:0 check C-001 exits 1 when hash-object works"
+has "$out_chk" 'BLOCK: auto state is STALE' "N3 poisoned git-sha1:0 check blocks STALE when hash-object works"
+
+out_st="$(PATH="$SHIMD:$PATH" TEST_GIT_FAULT=hash-object-stdin bash "$RUN" attest status 2>/dev/null)"
+has "$out_st" '^auto: STALE$' "N3 poisoned git-sha1:0 is STALE when hash-object fails (no 0==0 collision)"
+out_chk="$(PATH="$SHIMD:$PATH" TEST_GIT_FAULT=hash-object-stdin bash "$RUN" check C-001 2>&1)"; rc=$?
+ck 1 "$rc" "N3 poisoned git-sha1:0 check C-001 exits 1 when hash-object fails"
+has "$out_chk" 'BLOCK: auto state is STALE' "N3 poisoned git-sha1:0 check blocks STALE when hash-object fails"
+out_done="$(PATH="$SHIMD:$PATH" TEST_GIT_FAULT=hash-object-stdin bash "$RUN" card done C-001 2>&1)"; rc=$?
+ck 1 "$rc" "N3 poisoned git-sha1:0 card done C-001 exits 1 when hash-object fails"
+has "$out_done" 'BLOCK: auto state is STALE' "N3 poisoned git-sha1:0 card done blocks STALE when hash-object fails"
+
+printf '# C-002\nstatus: todo\ndeps: none\nimplements: none\nrisk: standard\nrisk-reason: added card\nrisk-ack: none\n## Scope\ntwo\n## Allowed files\nbin/\n## Verify\n- [ ] true\n## Done-evidence\ncli runs\n## Evidence\n(empty until done)\n' > "$SB/cards/C-002.md"
+git -C "$SB" add cards/C-002.md && git -C "$SB" commit -qm "n3_add_c002"
+out_st="$(PATH="$SHIMD:$PATH" TEST_GIT_FAULT=hash-object-stdin bash "$RUN" attest status 2>/dev/null)"
+has "$out_st" '^auto: STALE$' "N3 poisoned git-sha1:0 stays STALE after adding C-002 under hash-object fault"
+out_chk="$(PATH="$SHIMD:$PATH" TEST_GIT_FAULT=hash-object-stdin bash "$RUN" check C-001 2>&1)"; rc=$?
+ck 1 "$rc" "N3 poisoned git-sha1:0 check C-001 exits 1 after adding C-002 under hash-object fault"
+has "$out_chk" 'BLOCK: auto state is STALE' "N3 poisoned git-sha1:0 check blocks STALE after adding C-002"
+
+awk '{sub(/^risk_fingerprint: .*/, "risk_fingerprint: git-sha256:0"); print}' "$SB/.flow/auto-state" > "$SB/.flow/auto-state.tmp" \
+  && mv "$SB/.flow/auto-state.tmp" "$SB/.flow/auto-state"
+out_st="$(bash "$RUN" attest status 2>/dev/null)"
+has "$out_st" '^auto: STALE$' "N3 poisoned git-sha256:0 is STALE when hash-object works"
+out_st_f="$(PATH="$SHIMD:$PATH" TEST_GIT_FAULT=hash-object-stdin bash "$RUN" attest status 2>/dev/null)"
+has "$out_st_f" '^auto: STALE$' "N3 poisoned git-sha256:0 is STALE when hash-object fails"
+out_chk="$(PATH="$SHIMD:$PATH" TEST_GIT_FAULT=hash-object-stdin bash "$RUN" check C-001 2>&1)"; rc=$?
+ck 1 "$rc" "N3 poisoned git-sha256:0 check C-001 exits 1"
+has "$out_chk" 'BLOCK: auto state is STALE' "N3 poisoned git-sha256:0 check blocks STALE"
+rm -rf "$SHIMD" "$SB"
+
+# N4: positive control & exact digest parity — valid git-sha1:<40-hex>, ACTIVE, check pass, STALE on risk-reason edit or new card
+setup_auto_ready_repo
+out="$(bash "$RUN" auto 2>&1)"; rc=$?
+ck 0 "$rc" "N4 normal flow auto exits 0"
+rfp_line="$(grep -m1 '^risk_fingerprint: ' "$SB/.flow/auto-state" | tr -d '\r')"
+actual_rfp="${rfp_line#risk_fingerprint: }"
+has "$actual_rfp" '^git-sha1:[0-9a-f]{40}$' "N4 auto-state writes valid git-sha1:<40-hex> risk_fingerprint"
+expect_oid_1="$(printf 'C-001|standard|ordinary feature work|none\n' | git -C "$SB" hash-object --stdin | tr -d '\r\n')"
+ck "git-sha1:${expect_oid_1}" "$actual_rfp" "N4 1-card risk_fingerprint byte-identical to canonical digest"
+out_st="$(bash "$RUN" attest status 2>/dev/null)"
+has "$out_st" '^auto: ACTIVE$' "N4 attest status reports auto: ACTIVE"
+bash "$RUN" check C-001 >/dev/null 2>&1; ck 0 $? "N4 check C-001 passes when receipts current and auto ACTIVE"
+
+awk '{sub(/^risk-reason: .*/, "risk-reason: updated feature reason"); print}' "$SB/cards/C-001.md" > "$SB/cards/C-001.md.tmp" \
+  && mv "$SB/cards/C-001.md.tmp" "$SB/cards/C-001.md"
+git -C "$SB" add cards/C-001.md && git -C "$SB" commit -qm "n4_edit_risk_reason"
+out_st="$(bash "$RUN" attest status 2>/dev/null)"
+has "$out_st" '^auto: STALE$' "N4 mutating risk-reason transitions auto to STALE"
+out_chk="$(bash "$RUN" check C-001 2>&1)"; rc=$?
+ck 1 "$rc" "N4 check C-001 blocks after risk-reason mutation"
+has "$out_chk" 'BLOCK: auto state is STALE' "N4 check C-001 reports STALE after risk-reason mutation"
+
+bash "$RUN" auto >/dev/null; ck 0 $? "N4 refresh auto after risk-reason edit"
+out_st="$(bash "$RUN" attest status 2>/dev/null)"
+has "$out_st" '^auto: ACTIVE$' "N4 auto ACTIVE after refresh"
+
+printf '# C-002\nstatus: todo\ndeps: none\nimplements: none\nrisk: standard\nrisk-reason: second card\nrisk-ack: none\n## Scope\ntwo\n## Allowed files\nbin/\n## Verify\n- [ ] true\n## Done-evidence\ncli runs\n## Evidence\n(empty until done)\n' > "$SB/cards/C-002.md"
+git -C "$SB" add cards/C-002.md && git -C "$SB" commit -qm "n4_add_c002"
+out_st="$(bash "$RUN" attest status 2>/dev/null)"
+has "$out_st" '^auto: STALE$' "N4 adding C-002 transitions auto to STALE"
+out_chk="$(bash "$RUN" check C-001 2>&1)"; rc=$?
+ck 1 "$rc" "N4 check C-001 blocks after adding C-002"
+has "$out_chk" 'BLOCK: auto state is STALE' "N4 check C-001 reports STALE after adding C-002"
+
+bash "$RUN" auto >/dev/null; ck 0 $? "N4 refresh auto with 2 cards"
+rfp_line2="$(grep -m1 '^risk_fingerprint: ' "$SB/.flow/auto-state" | tr -d '\r')"
+actual_rfp2="${rfp_line2#risk_fingerprint: }"
+expect_oid_2="$(printf 'C-001|standard|updated feature reason|none\nC-002|standard|second card|none\n' | git -C "$SB" hash-object --stdin | tr -d '\r\n')"
+ck "git-sha1:${expect_oid_2}" "$actual_rfp2" "N4 2-card risk_fingerprint byte-identical to canonical digest"
+out_st="$(bash "$RUN" attest status 2>/dev/null)"
+has "$out_st" '^auto: ACTIVE$' "N4 auto ACTIVE after 2-card refresh"
+rm -rf "$SB"
+
 echo
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
