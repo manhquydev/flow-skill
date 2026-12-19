@@ -5,7 +5,7 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 MANIFEST="$HERE/manifest.txt"
 # Runner fixtures must not inherit the CI shard running this test suite.
-unset FLOW_SUITE_SHARD FLOW_SUITE_PIN_SYNC_RELEASE
+unset FLOW_SUITE_SHARD FLOW_SUITE_PIN_SYNC_RELEASE FLOW_SUITE_WINDOWS_WEIGHTED
 pass=0; fail=0
 ck() { if [ "$1" = "$2" ]; then echo "  ok   [$3]"; pass=$((pass+1)); else echo "  FAIL [$3] expected=$1 got=$2"; fail=$((fail+1)); fi; }
 
@@ -246,6 +246,54 @@ for pin in '' typo; do
   ck 1 "$r" "pin refuses invalid value [$pin]"
   ck '' "$(cat "$FLOW_SUITE_TEST_LOG")" "pin refuses invalid value [$pin] before executing suites"
 done
+echo "L) weighted Windows map: exact union, fail-closed input, failure propagation"
+cp "$HERE/windows-shards.tsv" "$tmp/tests/"
+: > "$tmp/weighted"
+for shard in 1 2 3 4; do
+  : > "$FLOW_SUITE_TEST_LOG"
+  r=0
+  out="$(FLOW_SUITE_WINDOWS_WEIGHTED=1 FLOW_SUITE_SHARD="$shard/4" bash "$tmp/tests/run_all.sh" 2>&1)" || r=$?
+  ck 0 "$r" "weighted fixture shard $shard/4 succeeds"
+  test -s "$FLOW_SUITE_TEST_LOG"; ck 0 "$?" "weighted shard $shard/4 is nonempty"
+  cat "$FLOW_SUITE_TEST_LOG" >> "$tmp/weighted"
+done
+r=0; partition_complete "$tmp/weighted" || r=$?
+ck 0 "$r" "weighted shard union equals manifest with every suite once"
+
+weighted_run_invalid() {
+  local msg="$1"
+  : > "$FLOW_SUITE_TEST_LOG"
+  r=0
+  out="$(FLOW_SUITE_WINDOWS_WEIGHTED=1 FLOW_SUITE_SHARD=1/4 bash "$tmp/tests/run_all.sh" 2>&1)" || r=$?
+  ck 1 "$r" "$msg fails closed"
+  ck '' "$(cat "$FLOW_SUITE_TEST_LOG")" "$msg starts no tests"
+}
+cp "$tmp/tests/windows-shards.tsv" "$tmp/clean-map"
+for kind in extra missing duplicate empty-group malformed missing-map; do
+  case "$kind" in
+    extra) { cat "$tmp/clean-map"; printf 'test_not_registered.sh\t2\n'; } > "$tmp/tests/windows-shards.tsv" ;;
+    missing) awk -F '\t' '!removed && $2==4 {removed=1; next} {print}' "$tmp/clean-map" > "$tmp/tests/windows-shards.tsv" ;;
+    duplicate) awk -F '\t' 'NR==3 {first=$1} NR==4 {$0=first "\t" $2} {print}' "$tmp/clean-map" > "$tmp/tests/windows-shards.tsv" ;;
+    empty-group) awk -F '\t' '$2==4 { $0=$1 "\t3" } {print}' "$tmp/clean-map" > "$tmp/tests/windows-shards.tsv" ;;
+    malformed) { cat "$tmp/clean-map"; printf 'test_not_registered.sh\t5\tunexpected\n'; } > "$tmp/tests/windows-shards.tsv" ;;
+    missing-map) rm -f "$tmp/tests/windows-shards.tsv" ;;
+  esac
+  weighted_run_invalid "$kind map"
+done
+cp "$tmp/clean-map" "$tmp/tests/windows-shards.tsv"
+: > "$FLOW_SUITE_TEST_LOG"
+r=0
+out="$(FLOW_SUITE_WINDOWS_WEIGHTED=1 FLOW_SUITE_SHARD=1/3 bash "$tmp/tests/run_all.sh" 2>&1)" || r=$?
+ck 1 "$r" "weighted map refuses non-four shard mode"
+ck '' "$(cat "$FLOW_SUITE_TEST_LOG")" "non-four mode starts no suites"
+printf 'exit 7\n' >> "$tmp/tests/test_sync_release.sh"
+: > "$FLOW_SUITE_TEST_LOG"
+r=0
+out="$(FLOW_SUITE_WINDOWS_WEIGHTED=1 FLOW_SUITE_SHARD=1/4 bash "$tmp/tests/run_all.sh" 2>&1)" || r=$?
+ck 1 "$r" "weighted shard propagates suite failure"
+grep -qxF test_sync_release.sh "$FLOW_SUITE_TEST_LOG"; ck 0 "$?" "weighted shard runs failing suite"
+grep -qxF test_flow_card_lifecycle.sh "$FLOW_SUITE_TEST_LOG"; ck 0 "$?" "weighted shard still runs later suite"
+
 rm -rf "$tmp"
 unset FLOW_SUITE_TEST_LOG
 
@@ -293,6 +341,15 @@ import sys
 from pathlib import Path
 s = Path(sys.argv[1]).read_text()
 assert 'FLOW_RELEASE_TEST_GROUP=core bash tests/run_all.sh' in s
+bash_suite = s.split('  bash-suite:', 1)[1].split('  release-consumers:', 1)[0]
+import re
+win = re.findall(r'- os: windows-latest\n +shard: ([0-9/]+)', bash_suite)
+assert win == ['1/4', '2/4', '3/4', '4/4'], win
+installer = "if: matrix.os == 'windows-latest' && matrix.shard == '1/4'"
+assert bash_suite.count('name: Run PowerShell installer suite') == 1
+assert bash_suite.count(installer) == 1
+assert 'export FLOW_SUITE_WINDOWS_WEIGHTED=1' in bash_suite
+assert 'export FLOW_SUITE_PIN_SYNC_RELEASE=' not in bash_suite
 block = s.split('  release-consumers:', 1)[1].split('  # V1 replaces', 1)[0]
 assert 'os: [ubuntu-latest, macos-latest, windows-latest]' in block
 assert 'group: [consumer-1, consumer-2, consumer-3]' in block
@@ -301,7 +358,7 @@ assert 'run: bash tests/test_sync_release.sh' in block
 assert 'needs: [bash-suite, release-consumers,' in s
 assert 'if: always()' in s.split('  all-checks-passed:', 1)[1]
 PYCI
-ck 0 "$?" "all OS consumer groups and aggregate gate remain mandatory"
+ck 0 "$?" "weighted matrix, single installer, OS consumer groups and aggregate gate stay mandatory"
 rm -rf "$tmp"
 
 echo

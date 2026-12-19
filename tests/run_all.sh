@@ -4,6 +4,7 @@
 # Suite registry: tests/manifest.txt (one filename per line; # comments / blanks skipped).
 # Opt in with FLOW_SUITE_SHARD=i/n (1-based): C-sorted suites, round-robin.
 # Unset preserves the manifest's serial order; explicitly empty is invalid.
+# Windows CI may opt into a reviewed weighted map using FLOW_SUITE_WINDOWS_WEIGHTED=1.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 MANIFEST="$HERE/manifest.txt"
@@ -38,6 +39,17 @@ if [ "${FLOW_SUITE_PIN_SYNC_RELEASE+x}" = x ]; then
   fi
 fi
 
+weighted=0
+if [ "${FLOW_SUITE_WINDOWS_WEIGHTED+x}" = x ]; then
+  if [ "$FLOW_SUITE_WINDOWS_WEIGHTED" != 1 ] || [ "$shard_n" != 4 ] ||
+     [ "${FLOW_SUITE_PIN_SYNC_RELEASE+x}" = x ]; then
+    echo "FLOW_SUITE_WINDOWS_WEIGHTED requires value 1, FLOW_SUITE_SHARD=i/4 and no legacy pin" >&2
+    echo "SOME SUITES FAILED"
+    exit 1
+  fi
+  weighted=1
+fi
+
 suite_list() {
   while IFS= read -r suite || [ -n "$suite" ]; do
     suite="${suite%$'\r'}"
@@ -48,8 +60,47 @@ suite_list() {
   done < "$MANIFEST"
 }
 
+weighted_inputs() {
+  local map="$HERE/windows-shards.tsv"
+  [ -r "$map" ] || return 1
+  # Compare the entire map against the canonical registry before running any suite.
+  # Buffer names until validation succeeds, including groups other than this shard.
+  LC_ALL=C awk -F '\t' -v shard="$shard_i" '
+    { sub(/\r$/, "") }
+    /^$/ || /^#/ { next }
+    FILENAME == ARGV[1] {
+      if (seen[$0]++) bad = 1
+      next
+    }
+    {
+      if (NF != 2 || $2 !~ /^[1-4]$/ || !($1 in seen) || mapped[$1]++) {
+        bad = 1
+        next
+      }
+      groups[$2]++
+      if ($2 == shard) selected[++n] = $1
+    }
+    END {
+      for (name in seen) if (mapped[name] != 1) bad = 1
+      for (group = 1; group <= 4; group++) if (!groups[group]) bad = 1
+      if (bad) exit 1
+      for (i = 1; i <= n; i++) print selected[i]
+    }
+  ' "$MANIFEST" "$map"
+}
+
+if [ "$weighted" -eq 1 ]; then
+  if ! weighted_selection="$(weighted_inputs)" || [ -z "$weighted_selection" ]; then
+    echo "invalid Windows weighted map: expected four non-empty groups covering every registered suite exactly once" >&2
+    echo "SOME SUITES FAILED"
+    exit 1
+  fi
+fi
+
 suite_inputs() {
-  if [ "$shard_i" -eq 0 ]; then
+  if [ "$weighted" -eq 1 ]; then
+    printf '%s\n' "$weighted_selection"
+  elif [ "$shard_i" -eq 0 ]; then
     suite_list
   else
     suite_list | LC_ALL=C sort
@@ -59,7 +110,7 @@ ordinal=0
 total_t0=$(date +%s 2>/dev/null || echo 0)
 while IFS= read -r suite || [ -n "$suite" ]; do
   ordinal=$((ordinal + 1))
-  if [ "$shard_i" -ne 0 ]; then
+  if [ "$shard_i" -ne 0 ] && [ "$weighted" -eq 0 ]; then
     selected_shard=$(((ordinal - 1) % shard_n + 1))
     if [ "${FLOW_SUITE_PIN_SYNC_RELEASE:-0}" = 1 ] && [ "$suite" = test_sync_release.sh ]; then
       selected_shard=2
