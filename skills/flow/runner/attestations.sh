@@ -427,11 +427,7 @@ _att_risk_fingerprint() {
     ack="$(card_risk_ack "$f" 2>/dev/null || echo invalid)"
     body="${body}${id}|${risk}|${reason}|${ack}"$'\n'
   done
-  local fmt oid
-  fmt="$(_att_object_format)"
-  oid="$(printf '%s' "$body" | _att_git hash-object --stdin 2>/dev/null | tr -d '\r\n')"
-  [ -n "$oid" ] || oid="0"
-  printf 'git-%s:%s' "$fmt" "$oid"
+  _att_hash_text "$body" || return 1
 }
 
 # ---------- owner manifest ----------
@@ -1683,17 +1679,22 @@ _att_parse_auto_file() {
 
 _att_auto_current_ok() {
   _att_git_ok || return 1
-  local br head rfp cfp f rv
+  local br head rfp cfp f rv fmt roid
   br="$(_att_git rev-parse --abbrev-ref HEAD 2>/dev/null | tr -d '\r')"
   [ "$br" = "$_ATT_A_integration_branch" ] || return 1
   [ "$br" != "HEAD" ] || return 1
+  fmt="$(_att_object_format)"
+  roid="${_ATT_A_risk_fingerprint#git-${fmt}:}"
+  [ "$_ATT_A_risk_fingerprint" != "$roid" ] || return 1
+  case "$roid" in *$'\n'*|*$'\r'*) return 1 ;; esac
+  printf '%s\n' "$roid" | LC_ALL=C grep -Eq "$(_att_oid_re)" || return 1
   # risk set revalidation
   for f in $(_att_all_card_files); do
     rv="$(_card_risk_validate "$f" auto 2>/dev/null || echo bad)"
     case "$rv" in standard|security-class) : ;; *) return 1 ;; esac
   done
-  rfp="$(_att_risk_fingerprint)"
-  [ "$rfp" = "$_ATT_A_risk_fingerprint" ] || return 1
+  rfp="$(_att_risk_fingerprint)" || return 1
+  [ -n "$rfp" ] && [ "$rfp" = "$_ATT_A_risk_fingerprint" ] || return 1
   # stage 05 receipt
   _att_accepted_semantic stage 05-contract || return 1
   cfp="$_ATT_R_subject_fingerprint"
@@ -1938,8 +1939,13 @@ _att_mint_live() {
     _att_lock_release "$lname"; echo "FAIL: materialize command"; return 1
   }
   ap="$(_att_attempt_path "$id")"
-  mkdir -p "$(dirname "$ap")" 2>/dev/null || true
-  printf 'pid=%s\nstart=%s\nhost=%s\n' "$$" "$(_att_now_s)" "$(uname -n 2>/dev/null || echo host)" > "$ap"
+  if ! mkdir -p "$(dirname "$ap")" 2>/dev/null ||
+     ! { printf 'pid=%s\nstart=%s\nhost=%s\n' "$$" "$(_att_now_s)" "$(uname -n 2>/dev/null || echo host)" > "$ap"; } 2>/dev/null; then
+    rm -f "$oracle_exec" "$cmd_exec" 2>/dev/null || true
+    _att_lock_release "$lname"
+    echo "FAIL: attempt marker"
+    return 1
+  fi
   _att_run_supervised "$oracle_exec" --subject-id "$id" --subject-revision "$full" --target-id "$target"
   rm -f "$oracle_exec" 2>/dev/null || true
   rcode="$(_att_result_code_str)"
@@ -1958,7 +1964,6 @@ _att_mint_live() {
   rm -f "$cmd_exec" 2>/dev/null || true
   local rfp
   rfp="$(_att_hash_text "result|${rcode}|${_ATT_RUN_MS}|${cfp}")" || {
-    rm -f "$ap" 2>/dev/null || true
     _att_lock_release "$lname"
     echo "FAIL: result fp"
     return 1
@@ -1974,7 +1979,11 @@ _att_mint_live() {
   _ATT_W_target_id="$target"
   _ATT_W_revision_oracle_ref="repo:${oracle_rel}"
   _ATT_W_revision_oracle_fingerprint="$o_fp"
-  _att_write_receipt || true
+  if ! _att_write_receipt; then
+    _att_lock_release "$lname"
+    echo "FAIL: write receipt"
+    return 1
+  fi
   rm -f "$ap" 2>/dev/null || true
   _att_lock_release "$lname"
   echo "PASS: live_verify $id verdict=$verdict result=$rcode"
@@ -1999,7 +2008,11 @@ _att_recover_live() {
   _ATT_W_result_fingerprint="git-sha1:0"; _ATT_W_duration_ms=0
   _ATT_W_target_id=none
   _ATT_W_revision_oracle_ref=none; _ATT_W_revision_oracle_fingerprint="git-sha1:0"
-  _att_write_receipt || true
+  if ! _att_write_receipt; then
+    _att_lock_release "$lname"
+    echo "FAIL: write receipt"
+    return 1
+  fi
   rm -f "$ap" 2>/dev/null || true
   _att_lock_release "$lname"
   echo "PASS: recovered live attempt for $id as fail"
