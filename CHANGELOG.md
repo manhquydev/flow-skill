@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [1.1.0] - 2026-12-18
+## [1.1.0] - 2026-12-19
 - feat(flow): expose read-only card handoff evidence (`card.handoff/v1` closed JSON envelope with secret redaction, receipt currentness metadata, and passive Git guard isolation against `GIT_CONFIG`/`GIT_LITERAL_PATHSPECS`/submodules; PRs #119, #140) and pin the `ready.report` schema contract across states (#114).
 - feat(card,harness): `verify-command` SHA-256 output hash receipts in `.flow/events.jsonl` and SQLite `verify_receipt` rollup with schema v16 epoch/cycle metadata, secret masking, allowlist enforcement, and Windows Job Object / POSIX process-group timeout termination (#112, #138). Schema v16 is an additive forward-only migration (adds `epoch_s` and `cycle_id` to `verify_receipt`); reinstalling an older npm package does not undo database changes. Backwards-compatible; no security or service-rights expansion.
 - feat(cost): `flow-cost/v1` stage cost receipts, model-routing checks, and compiled price-table validation in `_att_cost_parse` (#115, #137).
@@ -10,6 +10,8 @@
 - fix(runner): handle macOS/XNU zombie-process-group `EPERM` (`PermissionError`) and bound post-kill reaping in `_verify_run_with_timeout` so timed-out `verify-command` trees reliably record exit `124` without weakening timeout enforcement (#145, PR #149).
 - fix(attest): fail closed (`stale`) in `_att_card_paths_survive` when `git diff-tree` or `git ls-tree` exits non-zero on missing or shallow-truncated `subject_base` objects while preserving `current` status on valid empty and card-only diffs (#144, PR #148).
 - fix(attest): fail closed on Git revision, tree, blob, and `hash-object` read errors and leading-dash inputs across receipt fingerprinting and survival checks, aborting receipt minting before producer execution, `.attempt` creation, valid-receipt overwrite, or `chain.log` append (#150, PR #157).
+- fix(attest,auto): fail closed on `_att_risk_fingerprint` `git hash-object --stdin` errors during `flow auto` activation/refresh (releasing the `auto-policy` lock without clobbering existing `.flow/auto-state`) and reject degenerated `*:0` or malformed `risk_fingerprint` values as `STALE` in `_att_auto_current_ok` (PR #159).
+- fix(attest): validate pre-spawn `live_verify` `.attempt` marker creation before supervised execution and preserve `.flow/attestations/live_verify/card-C-NNN.attempt` (`blocked-attempt`) when post-execution `result|...` hashing or `_att_write_receipt` fails in `_att_mint_live` or `_att_recover_live`, preventing stale `pass` receipts from reporting a false `PASS` after a failed rerun (#160, PR #162).
 - fix(attest,next): omit spurious trailing `missing` line in `flow attest status` (#147) and `flow next` stage semantic receipt warnings (#146, PR #151) while keeping gate decisions and exit codes unchanged.
 - docs: document OpenCode installed-skill discovery verification (#141) and clarify resume plus live-verification evidence contracts (#142).
 
